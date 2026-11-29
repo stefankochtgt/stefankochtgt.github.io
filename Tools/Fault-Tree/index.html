@@ -32,6 +32,7 @@
 <script src="vendor/cytoscape.min.js"></script>
 <script src="js/fta_draw.js"></script>
 <script src="js/graph_export.js"></script>
+<script src="js/ask.js"></script>
 <style>
 /* right-click menu: a row of small buttons (H categories, colour swatches) */
 .context-menu-row { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; padding: 4px 10px; max-width: 300px; }
@@ -2208,7 +2209,9 @@ document.getElementById('analysis-copy').addEventListener('click', async () => {
 });
 document.getElementById('analysis-delete').addEventListener('click', async () => {
     const current = analyses.find(a => a.id === analysisId);
-    if (!confirm(`Delete the analysis "${current.name}" with its ${current.trees} fault tree(s)?`)) return;
+    // SFM-379: in the middle of the page, not the browser's box at the top
+    if (!await askConfirm(`Delete the analysis "${current.name}" with its ${current.trees} fault tree(s)?`,
+                          { title: 'Delete analysis', ok: 'Delete', danger: true })) return;
     try { await api('DELETE', '/api/manual-fta/analyses/' + encodeURIComponent(analysisId)); analysisId = ''; await switchAnalysis(''); }
     catch (e) { alert(e.message); }
 });
