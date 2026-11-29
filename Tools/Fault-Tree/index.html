@@ -803,9 +803,10 @@ function eventMenuItems(node) {
     }
     items.push(...criticalityRows(d.tag, level => put({ criticality: level })));
     items.push(colorRow(d.color, name => put({ color: name })));
-    items.push({ label: d.id === d.top ? 'Delete fault tree…' : 'Delete…', className: 'danger', run: () => {
+    // SFM-378 (user 2026-11-29: "when deleting a fault tree in manual fta / semimanual fta directly delete it.. dont ask
+    // again"): deleted at once -- only a repeated event still asks where (all places or only here), that is a choice
+    items.push({ label: (d.id === d.top ? 'Delete fault tree' : 'Delete') + (d.occurrences > 1 ? '…' : ''), className: 'danger', run: () => {
         const below = cy.nodes().filter(n => n.id() !== d.id && isBelow(n, node)).length;
-        const what = d.id === d.top ? `the whole fault tree ${d.code} (${d.label})` : `${d.code} (${d.label})`;
         const del = (scope, everywhere) => api('DELETE', `${path}?at=${encodeURIComponent(node.id())}`
             + (scope ? `&scope=${scope}` : '') + (everywhere ? '&everywhere=1' : ''));
         if (d.occurrences > 1) {                 // a repeated event (SFM-274): everywhere, or only here
@@ -819,8 +820,7 @@ function eventMenuItems(node) {
             });
             return;
         }
-        if (!confirm(`Delete ${what}` + (below ? ` and the ${below} event(s) below it?` : '?'))) return;
-        run(() => withScope(scope => del(scope, false)));
+        run(() => withScope(scope => del(scope, false)));                  // SFM-378: no "are you sure?"
     } });
     return items;
 }
@@ -884,7 +884,6 @@ function addPick(node) {
 function bulkMenuItems() {
     const nodes = [...picked].map(id => cy.$id(id));
     const ids = nodes.map(n => ({ id: n.data('code'), at: n.id() }));
-    const names = nodes.map(n => n.data('code'));
     const same = key => { const values = new Set(nodes.map(n => n.data(key) || '')); return values.size === 1 ? [...values][0] : null; };
     const bulk = change => run(() => withScope(scope => api('POST', '/api/manual-fta/events/bulk', { ids, ...change, scope })));
     const items = [...criticalityRows(same('tag'), level => bulk({ criticality: level })),
@@ -898,10 +897,7 @@ function bulkMenuItems() {
         items.push({ label: 'Make the basic events basic (circle)', run: () => bulk({ undeveloped: false }) });
     }
     items.push({ label: 'Clear selection', run: clearPicks });
-    items.push({ label: `Delete ${nodes.length} events…`, className: 'danger', run: () => {
-        const all = new Set(nodes.flatMap(n => branchOf(n).map(b => b.id())));
-        const below = all.size - ids.length;
-        if (!confirm(`Delete ${names.join(', ')}` + (below > 0 ? ` and the ${below} event(s) below them?` : '?'))) return;
+    items.push({ label: `Delete ${nodes.length} events`, className: 'danger', run: () => {     // SFM-378: at once
         run(() => withScope(scope => api('POST', '/api/manual-fta/events/bulk-delete', { ids, scope })));
     } });
     return items;
