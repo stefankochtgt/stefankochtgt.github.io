@@ -336,3 +336,10 @@ body.dd-side-resizing iframe { pointer-events: none; }
 .dd-sheet td.fz.cm { position: sticky; }
 .dd-sheet .dd-icon { float: left; margin-right: 3px; font-size: 0.95em; line-height: inherit; }
 .dd-sheet .dd-rot { white-space: nowrap; }
+
+/* SFM-387: a Word document's comments in the window's list */
+.dd-wcomment { cursor: pointer; }
+.dd-wcomment .quote { color: #6b7280; font-style: italic; font-size: 11px; margin-top: 2px; overflow-wrap: anywhere; }
+.dd-wcomment.done { opacity: .7; }
+.dd-wcomment .dd-done { color: #047857; font-weight: 600; }
+.dd-cflash { outline: 3px solid #d97706; outline-offset: 1px; border-radius: 2px; transition: outline-color .6s; }

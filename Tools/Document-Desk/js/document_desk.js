@@ -327,9 +327,14 @@ function paint(w) {
     btn('lock').textContent = w.locked ? '🔒' : '🔓';
     btn('max').classList.toggle('on', !!w.max);
     btn('zoom').textContent = w.zoom ? Math.round(w.zoom * 100) + '%' : '…';
-    const notesOpen = w.kind === 'pdf' && !!w.notesOpen;
+    const wordComments = w.kind === 'word' && rt.word ? rt.word.comments : 0;            // SFM-387
+    const notesOpen = (w.kind === 'pdf' || wordComments > 0) && !!w.notesOpen;
     btn('notes').classList.toggle('on', notesOpen);
-    btn('notes').textContent = rt.notes.length ? `💬${rt.notes.length}` : '💬';
+    btn('notes').hidden = !(w.kind === 'pdf' || wordComments > 0);
+    btn('notes').title = w.kind === 'word' ? "The document's comments: author, date, text, the commented passage, replies"
+                                           : 'The notes, highlights and links of this PDF: list, edit, delete';
+    const count = w.kind === 'word' ? wordComments : rt.notes.length;
+    btn('notes').textContent = count ? `💬${count}` : '💬';
     btn('hl').classList.toggle('on', rt.noteTool === 'highlight');
     btn('note').classList.toggle('on', rt.noteTool === 'note');
     btn('link').classList.toggle('on', rt.noteTool === 'link');
@@ -1725,6 +1730,79 @@ function showChanges(body, changes) {
     body.querySelectorAll('[class$="-comment-popover"]').forEach(el => el.classList.add('dd-cpop'));      // library's carry the window
 }
 
+// SFM-387 (user 2026-11-29: "the word viewer in document desk does not contain the comments the people made in the
+// word"): the comments as a list -- author, date, text, the commented passage, replies under their comment (Word 2013+
+// keeps the thread in commentsExtended.xml: a reply's last paragraph names its parent's paragraph), resolved ones marked.
+async function wordThreads(blob) {
+    const out = {};
+    try {
+        const zip = await window.JSZip.loadAsync(blob);
+        const read = async name => { const f = zip.file(name); return f ? new DOMParser().parseFromString(await f.async('string'), 'application/xml') : null; };
+        const comments = await read('word/comments.xml'), ext = await read('word/commentsExtended.xml');
+        if (!comments) return out;
+        const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main', W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
+        const W15 = 'http://schemas.microsoft.com/office/word/2012/wordml';
+        const byPara = {};
+        for (const c of comments.getElementsByTagNameNS(W, 'comment')) {
+            const paras = c.getElementsByTagNameNS(W, 'p'), last = paras[paras.length - 1];
+            const para = last ? last.getAttributeNS(W14, 'paraId') : '';
+            const id = c.getAttributeNS(W, 'id');
+            out[id] = {para, parent: null, done: false};
+            if (para) byPara[para] = id;
+        }
+        if (ext) for (const e of ext.getElementsByTagNameNS(W15, 'commentEx')) {
+            const id = byPara[e.getAttributeNS(W15, 'paraId')];
+            if (id === undefined) continue;
+            const parent = byPara[e.getAttributeNS(W15, 'paraIdParent') || ''];
+            out[id].parent = parent !== undefined ? parent : null;
+            out[id].done = e.getAttributeNS(W15, 'done') === '1';
+        }
+    } catch (e) { /* a damaged comments part: the comments are listed without threads */ }
+    return out;
+}
+
+function wordPlain(el) {
+    if (!el || typeof el !== 'object') return '';
+    if (Array.isArray(el)) return el.map(wordPlain).join('');
+    if (typeof el.text === 'string') return el.text;
+    const inner = wordPlain(el.children);
+    return el.type === 'paragraph' ? inner + '\n' : inner;
+}
+
+// the commented passages: the renderer marks each with <!--start of comment #id--> ... <!--end of comment #id-->
+function commentPassages(body) {
+    const marks = {}, walk = document.createTreeWalker(body, NodeFilter.SHOW_COMMENT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        const m = /^(start|end) of comment #(.+)$/.exec(n.nodeValue.trim());
+        if (m) (marks[m[2]] = marks[m[2]] || {})[m[1]] = n;
+    }
+    const out = {};
+    for (const [id, {start, end}] of Object.entries(marks)) {
+        if (!start) continue;
+        let text = '';
+        if (end) { const r = document.createRange(); r.setStartAfter(start); r.setEndBefore(end); text = r.toString(); }
+        out[id] = {node: start, text: text.replace(/\s+/g, ' ').trim()};
+    }
+    return out;
+}
+
+function wordComments(doc, body, threads) {
+    const passages = commentPassages(body);
+    const list = (doc.commentsPart && doc.commentsPart.comments || []).map(c => {
+        const id = String(c.id), t = threads[id] || {}, at = passages[id] || {};
+        return {id, author: c.author || '', initials: c.initials || '', date: c.date || '', text: wordPlain(c.children).trim(),
+                passage: at.text || '', node: at.node || null, parent: t.parent || null, done: !!t.done};
+    });
+    // document order, each reply right under its thread (replies in the order written)
+    const before = (a, b) => (a.node && b.node ? (a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
+                                                : a.node ? -1 : b.node ? 1 : 0);
+    const roots = list.filter(c => !c.parent || !list.some(o => o.id === c.parent)).sort(before);
+    const out = [];
+    const add = (c, depth) => { out.push({...c, depth}); list.filter(r => r.parent === c.id).sort((a, b) => (a.date || '').localeCompare(b.date || '')).forEach(r => add(r, depth + 1)); };
+    roots.forEach(c => add(c, 0));
+    return out;
+}
+
 const wordViewer = {
     async open(w, rt, blob, gen) {
         const docx = await loadDocx();
@@ -1738,6 +1816,7 @@ const wordViewer = {
             renderAltChunks: false,               // embedded HTML would run in a frame of this page (vendor/docx/README.md)
             experimental: false, debug: false,
         };
+        const threads = await wordThreads(blob);            // SFM-387
         const doc = await docx.parseAsync(await movesAsChanges(blob), options);
         const changes = tagChanges(doc);
         fieldLinks(doc);                          // cross-references as links (SFM-319)
@@ -1759,8 +1838,11 @@ const wordViewer = {
             if (a) { e.preventDefault(); followWordLink(w, rt, decodeURIComponent(a.getAttribute('href').slice(1))); }
         });
         rt.body.replaceChildren(box);
-        const comments = (doc.commentsPart && doc.commentsPart.comments || []).length;
-        rt.word = {box, body, hl, hlName, changes: changes.length, comments};
+        const commentList = wordComments(doc, body, threads);                 // SFM-387
+        const comments = commentList.length;
+        rt.word = {box, body, hl, hlName, changes: changes.length, comments, commentList};
+        // a file with comments opens with them shown (Markup + the list) -- once per file; the user's choice stays after
+        if (comments && w.wordShown !== w.fileId) { w.wordShown = w.fileId; w.markup = true; w.notesOpen = true; saveSoon(); }
         rt.wordText = null;
         const pages = body.querySelectorAll('section').length;
         const plural = (n, s) => `${n} ${s}${n === 1 ? '' : 's'}`;
@@ -1771,6 +1853,8 @@ const wordViewer = {
             a.title = a.title || 'Go to this place of the document (← returns)';
         });
         applyMarkup(w, rt);
+        paint(w);
+        renderNotes(w, rt);
         body.style.zoom = 1;
         const first = body.querySelector('section');
         rt.natural = [Math.max(200, body.scrollWidth || 0, first ? first.offsetWidth + 60 : 0) || 860,
@@ -1998,7 +2082,7 @@ function applyMarkup(w, rt) {
 function toggleMarkup(w) {
     const rt = live.get(w.id);
     w.markup = !w.markup;
-    if (rt) applyMarkup(w, rt);
+    if (rt) { applyMarkup(w, rt); renderNotes(w, rt); }   // SFM-387: the comments list says where Markup is
     saveSoon();
 }
 
@@ -3020,6 +3104,7 @@ function redrawMarks(rt) { (rt.pages || []).forEach((p, n) => { if (p) drawMarks
 
 function renderNotes(w, rt) {
     const box = rt.notesBox;
+    if (box && w.kind === 'word' && w.notesOpen && rt.word) { renderWordComments(w, rt); return; }   // SFM-387
     if (!box || w.kind !== 'pdf' || !w.notesOpen) return;
     const notes = [...rt.notes].sort((a, b) => a.page - b.page || (b.rect[3] || 0) - (a.rect[3] || 0));
     const color = desk.noteColor || 'yellow';
@@ -3043,6 +3128,36 @@ function renderNotes(w, rt) {
             : 'No notes in this PDF.'}</div>`)
         + (rt.locked ? '' : NOTES_ON ? (w.libId ? `<div class="dd-notes-none">Written into the Library's file (${esc(w.libId)}).</div>` : '')
             : '<div class="dd-notes-none">Shown here; writing notes needs the Integrity Workbench app.</div>');
+}
+
+// SFM-387: the Word document's comments in the window's list (read only -- they belong to the Word file)
+function renderWordComments(w, rt) {
+    const list = rt.word.commentList || [];
+    const authors = [...new Set(list.map(c => c.author))];
+    const one = c => `<div class="dd-note dd-wcomment${c.depth ? ' reply' : ''}${c.done ? ' done' : ''}${rt.activeComment === c.id ? ' active' : ''}"
+        data-cid="${esc(c.id)}" style="--c:${AUTHOR_COLOURS[authors.indexOf(c.author) % AUTHOR_COLOURS.length]}${c.depth > 1 ? `;margin-left:${14 * c.depth}px` : ''}"
+        title="${c.node ? 'Show the commented passage' : ''}">
+        <div class="meta"><span>${esc(c.depth ? 'Reply' : 'Comment')}</span>${c.done ? '<span class="dd-done">resolved</span>' : ''}<span class="grow"></span>
+            <span>${esc(c.author)}</span><span>${esc(wordDate(c.date))}</span></div>
+        ${c.passage && !c.depth ? `<div class="quote">“${esc(c.passage.length > 160 ? c.passage.slice(0, 160) + '…' : c.passage)}”</div>` : ''}
+        <div class="text${c.text ? '' : ' empty'}">${c.text ? esc(c.text) : '(empty comment)'}</div></div>`;
+    rt.notesBox.innerHTML = `<div class="dd-notes-head"><b>Comments (${list.length})</b></div>`
+        + (list.length ? list.map(one).join('') : '<div class="dd-notes-none">No comments in this document.</div>')
+        + `<div class="dd-notes-none">From the Word file${w.markup ? '' : ' -- Markup (✎) shows them in the text'}.</div>`;
+}
+
+function showWordComment(w, rt, id) {
+    const c = (rt.word.commentList || []).find(x => x.id === id);
+    if (!c) return;
+    rt.activeComment = id;
+    if (!w.markup) toggleMarkup(w);
+    renderNotes(w, rt);
+    const el = c.node && (c.node.nextElementSibling || c.node.parentElement);
+    if (el) {
+        el.scrollIntoView({block: 'center', behavior: 'smooth'});
+        el.classList.add('dd-cflash');
+        setTimeout(() => el.classList.remove('dd-cflash'), 1200);
+    }
 }
 
 const LOCKED_TEXT = "Protected PDF (password or restrictions): its notes are shown, but new notes can't be written into it (the file stays as it is).";
@@ -3478,6 +3593,8 @@ function wireNotes(w, rt) {
     });
     rt.notesBox.addEventListener('click', async e => {
         if (e.target.closest('.dd-unlock')) { unlockCopy(w, rt); return; }
+        const wc = e.target.closest('.dd-wcomment');                       // SFM-387: a Word comment -> its passage
+        if (wc) { showWordComment(w, rt, wc.dataset.cid); return; }
         const item = e.target.closest('.dd-note');
         if (!item || e.target.closest('.dd-note-edit')) return;
         const key = item.dataset.key, act = e.target.closest('[data-note-act]');
