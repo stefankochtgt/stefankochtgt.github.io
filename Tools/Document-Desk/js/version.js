@@ -1,1 +1,1 @@
-window.FTA_VERSION = {"version": "2026.11.29", "build": "46f8b2d627e6"};
+window.FTA_VERSION = {"version": "2026.12.02", "build": "ac3311eeaaf3"};

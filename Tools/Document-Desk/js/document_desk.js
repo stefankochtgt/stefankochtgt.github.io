@@ -3946,7 +3946,8 @@ $('dd-clear').addEventListener('click', () => {
 
 // With a window (its 📚 button, SFM-261) the dialog picks one document that replaces the window's document: place,
 // size, lock and -- for the same kind of document -- zoom stay, as when a file is dropped onto the window.
-const lib = {docs: null, chosen: new Set(), replace: null};
+const lib = {docs: null, chosen: new Set(), replace: null, fold: newFold()};
+const libSearching = () => !!$('dd-lib-q').value.trim();
 
 async function openLibrary(w = null) {
     const dlg = $('dd-lib');
@@ -4034,8 +4035,33 @@ const noMatch = docs => docs && docs.length
 
 pvSelects().forEach(sel => sel.addEventListener('change', () => setVersion(sel.value)));
 
-// The folder tree of the dialog and the side list: top branches = the library folders, then the subfolders
-function libTree(shown, item) {
+// ---- folders collapsed / expanded (SFM-398, user 2026-12-02: "by default everything should be collapsed, when searching
+// then only where something is found is uncollapsed") -- per list: a default (closed until Expand all) and the folders
+// the user flipped against it; while a search text is typed every folder shown is open (the tree holds only folders with
+// a hit). Kept in the page's memory only; a click on a folder during a search is not remembered.
+function newFold() { return {open: false, flip: new Set()}; }            // a function: `lib` above uses it at load
+function foldOpen(fold, key) { return fold.open !== fold.flip.has(key); }
+
+// the list's clicks on folder headings (the browser opens / closes the folder after the click) and its two buttons
+function foldControls(fold, list, searching, expandBtn, collapseBtn) {
+    list.addEventListener('click', e => {
+        const s = e.target.closest('summary');
+        if (!s || !s.parentElement.dataset.key || searching()) return;
+        const key = s.parentElement.dataset.key;
+        if (fold.flip.has(key)) fold.flip.delete(key); else fold.flip.add(key);
+    });
+    const all = open => {
+        fold.open = open;
+        fold.flip.clear();
+        list.querySelectorAll('details[data-key]').forEach(d => { d.open = open; });
+    };
+    expandBtn.addEventListener('click', () => all(true));
+    collapseBtn.addEventListener('click', () => all(false));
+}
+
+// The folder tree of the dialog and the side list: top branches = the library folders, then the subfolders;
+// fold = which folders are open (null: all, while searching)
+function libTree(shown, item, fold = null) {
     const top = {folders: new Map(), docs: [], n: 0};
     for (const d of shown) {
         let node = top;
@@ -4048,12 +4074,12 @@ function libTree(shown, item) {
         }
         node.docs.push(d);
     }
-    const tree = (node, depth) => [...node.folders.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, {numeric: true}))
-        .map(([name, sub]) => `<details open class="dd-lib-folder${depth ? '' : ' dd-lib-source'}">
+    const tree = (node, depth, pre) => [...node.folders.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, {numeric: true}))
+        .map(([name, sub]) => { const key = pre + name; return `<details${!fold || foldOpen(fold, key) ? ' open' : ''} data-key="${esc(key)}" class="dd-lib-folder${depth ? '' : ' dd-lib-source'}">
             <summary${depth ? '' : ` title="Library folder ${esc((sub.root || '').replace(/\//g, '\\'))}"`}>${depth ? '' : '📁 '}${esc(name)} <span class="dd-lib-n">${sub.n}</span></summary>
-            ${tree(sub, depth + 1)}</details>`).join('')
+            ${tree(sub, depth + 1, key + '/')}</details>`; }).join('')
         + node.docs.map(item).join('');
-    return tree(top, 0);
+    return tree(top, 0, '');
 }
 
 function libNote(msg, warn = false) {
@@ -4079,7 +4105,8 @@ function renderLibrary() {
             <span class="dd-lib-title">${esc(d.title || d.name)}${(d.aliases || []).map(a => `<span class="dd-lib-alias">[${esc(a)}]</span>`).join('')}</span>
             ${d.modified ? `<span class="dd-lib-date" title="Changed ${esc(d.modified)}">${esc(d.modified.slice(0, 10))}</span>` : ''}
         </label>`;
-    $('dd-lib-list').innerHTML = shown.length ? libTree(shown, item) : `<div class="dd-msg">${noMatch(lib.docs)}</div>`;
+    $('dd-lib-list').innerHTML = shown.length ? libTree(shown, item, libSearching() ? null : lib.fold)
+        : `<div class="dd-msg">${noMatch(lib.docs)}</div>`;
     lib.shown = shown.length;
     libFooter();
 }
@@ -4121,6 +4148,7 @@ async function loadFromLibrary(picked, replaceId = null) {
 
 if ($('dd-lib')) {
     $('dd-lib-open').addEventListener('click', () => openLibrary());
+    foldControls(lib.fold, $('dd-lib-list'), libSearching, $('dd-lib-expand'), $('dd-lib-collapse'));     // SFM-398
     $('dd-lib-q').addEventListener('input', renderLibrary);
     $('dd-lib-q').addEventListener('keydown', e => {
         if (e.key !== 'Enter') return;
@@ -4156,8 +4184,9 @@ if ($('dd-lib')) {
 // once more); dragging one onto a window replaces that window's document, onto the free desk adds it. Shown / hidden
 // (`desk.side`, once the user chose; until then shown when the Library has documents) and its width are part of the
 // desk (IndexedDB). Only in the workbench with the Library plugin (no list in the standalone, which has no server).
-const side = {docs: null};
+const side = {docs: null, fold: newFold()};
 const SIDE_MIN = 180;
+const sideSearching = () => !!$('dd-side-q').value.trim();
 
 // save = the user's choice (kept in the desk); false = shown / hidden on the desk's own default, nothing stored
 function setSide(on, save = true) {
@@ -4201,7 +4230,8 @@ function renderSide() {
             <span class="dd-lib-id">${esc(d.id)}</span>
             <span class="dd-lib-title">${esc(d.title || d.name)}${(d.aliases || []).map(a => `<span class="dd-lib-alias">[${esc(a)}]</span>`).join('')}</span>
         </div>`;
-    $('dd-side-list').innerHTML = shown.length ? libTree(shown, item) : `<div class="dd-msg">${noMatch(side.docs)}</div>`;
+    $('dd-side-list').innerHTML = shown.length ? libTree(shown, item, sideSearching() ? null : side.fold)
+        : `<div class="dd-msg">${noMatch(side.docs)}</div>`;
     markSideOpen();
     if (!$('dd-side-note').classList.contains('warn'))
         sideNote(side.docs && side.docs.length ? `${shown.length} of ${side.docs.length} documents${pvNote()}` : '');
@@ -4225,6 +4255,7 @@ if ($('dd-side')) {
     $('dd-side-toggle').addEventListener('click', () => setSide($('dd-side').hidden));
     $('dd-side-close').addEventListener('click', () => setSide(false));
     $('dd-side-reload').addEventListener('click', loadSide);
+    foldControls(side.fold, $('dd-side-list'), sideSearching, $('dd-side-expand'), $('dd-side-collapse'));  // SFM-398
     $('dd-side-q').addEventListener('input', renderSide);
     $('dd-side-q').addEventListener('keydown', e => {
         if (e.key === 'Escape' && e.target.value) { e.preventDefault(); e.target.value = ''; renderSide(); return; }
