@@ -3615,7 +3615,8 @@ document.addEventListener('keydown', e => {
 
 // ---------------------------------------------------------------- search (SFM-267)
 // One search over the selected window (SFM-359, `findScope()`; every window only when none shown is selected): the text of every PDF page (pdf.js text content, read once per document
-// and kept while it is open) and the shown text of every sheet / CSV cell; images have no text. Case does not matter.
+// and kept while it is open) and the shown text of every sheet / CSV cell; images have no text. Whole words and capital letters per the two
+// switches next to the field (SFM-399, both on at the start).
 // * = any characters within one line of a PDF or one cell -- at the start or the end of the search: the rest of the
 // word --, ? = one character, ~* ~? ~~ = the character itself. Matches are marked (PDF: in the text layer of the drawn
 // pages, sheets: the cell, one match per cell as in Excel), the current one stronger; Enter / › / F3 goes to the next
@@ -3623,8 +3624,12 @@ document.addEventListener('keydown', e => {
 
 const find = {q: '', re: null, hits: [], cur: -1, gen: 0, timer: 0, byPlace: new Map(), scrollTo: null};
 
-// The search as a regular expression; null when there is nothing to look for (empty, or only * and ?)
-function findPattern(q, flags = 'gi') {
+// The search as a regular expression; null when there is nothing to look for (empty, or only * and ?).
+// SFM-399: `word` = whole words only -- an end of the search that is a letter / digit (or * / ?) must not have a
+// letter / digit next to it in the text (Latin with accents and umlauts, Greek, Cyrillic); capital letters are matched
+// unless the flags carry 'i'. Keep in step with library.js :: findPattern().
+const WORD_CHARS = 'A-Za-z0-9_\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF';
+function findPattern(q, flags = 'gi', word = false) {
     q = q.trim();
     if (!/[^*?\s]/.test(q.replace(/~[*?~]/g, 'x'))) return null;
     let src = '';
@@ -3638,7 +3643,32 @@ function findPattern(q, flags = 'gi') {
         else if (/\s/.test(ch)) { while (/\s/.test(q[i + 1] || '')) i++; src += '\\s+'; }
         else src += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
     }
+    if (word) {
+        const wordy = new RegExp(`[${WORD_CHARS}*?]`);
+        const first = q[0] === '~' && '*?~'.includes(q[1] || '-') ? '' : q[0];
+        const last = /~[*?~]$/.test(q) && !/~~[*?~]$/.test(q) ? '' : q[q.length - 1];
+        if (wordy.test(first)) src = `(?<![${WORD_CHARS}])` + src;
+        if (wordy.test(last)) src += `(?![${WORD_CHARS}])`;
+    }
     return new RegExp(src, flags);
+}
+
+// SFM-399: the two switches next to a search field (`<id>-case`, `<id>-word`, class `on` = switched on; on at the
+// start, user 2026-12-02: "check only whole words and consider capital letters")
+const optOn = id => !!$(id) && $(id).classList.contains('on');
+const searchFlags = (field, base = 'g') => optOn(field + '-case') ? base : base + 'i';
+const searchWord = field => optOn(field + '-word');
+function searchSwitches(field, rerun) {
+    for (const kind of ['case', 'word']) {
+        const b = $(`${field}-${kind}`);
+        if (!b) continue;
+        b.setAttribute('aria-pressed', b.classList.contains('on'));
+        b.addEventListener('click', () => {
+            b.classList.toggle('on');
+            b.setAttribute('aria-pressed', b.classList.contains('on'));
+            rerun();
+        });
+    }
 }
 
 // SFM-359 (user 2026-11-23: "always search in the pdf of the window that is selected"): the search runs in the
@@ -3696,7 +3726,7 @@ async function runFind(jump = true) {
     find.timer = 0;
     const gen = ++find.gen, q = $('dd-find').value, before = find.hits[find.cur];
     let re = null;
-    try { re = findPattern(q); } catch { re = null; }
+    try { re = findPattern(q, searchFlags('dd-find'), searchWord('dd-find')); } catch { re = null; }   // SFM-399
     Object.assign(find, {q, re, hits: [], cur: -1, byPlace: new Map(), scrollTo: null});
     markAll();
     if (!re) { findInfo(q.trim() ? 'Type more than * and ?' : '', !!q.trim()); return; }
@@ -3880,6 +3910,7 @@ function bringIntoView(rt, el) {
 }
 
 $('dd-find').addEventListener('input', () => scheduleFind());
+searchSwitches('dd-find', () => runFind(true));                          // SFM-399
 $('dd-find').addEventListener('keydown', e => {
     if (e.key === 'Enter') { e.preventDefault(); findStep(e.shiftKey ? -1 : 1); }
     else if (e.key === 'Escape') { e.preventDefault(); $('dd-find').value = ''; runFind(); }
@@ -3981,8 +4012,8 @@ async function readLibrary() {
 
 // every word of the query must occur; * and ? as in the desk's search (SFM-267); with a chosen aircraft / vehicle
 // version only that version's documents (SFM-358)
-function libMatches(docs, query) {
-    const words = query.split(/\s+/).filter(Boolean).map(w => { try { return findPattern(w, 'i'); } catch { return null; } });
+function libMatches(docs, query, field) {               // field: its switches (SFM-399)
+    const words = query.split(/\s+/).filter(Boolean).map(w => { try { return findPattern(w, searchFlags(field, ''), searchWord(field)); } catch { return null; } });
     const hay = d => [d.id, d.title, d.name, d.path, sourceOf(d), ...(d.aliases || [])].join(' ');
     return docs.filter(d => (!pv.docs || pv.docs.has(d.id)) && words.every(re => !re || re.test(hay(d))));
 }
@@ -4095,7 +4126,7 @@ function sourceOf(d) {
 }
 
 function renderLibrary() {
-    const shown = libMatches(lib.docs || [], $('dd-lib-q').value);
+    const shown = libMatches(lib.docs || [], $('dd-lib-q').value, 'dd-lib-q');
     const item = d => `
         <label class="dd-lib-item${lib.chosen.has(d.id) ? ' on' : ''}" data-id="${esc(d.id)}" data-kind="${d.kind}"
                title="${esc(sourceOf(d))}: ${esc(d.path || d.name)}${d.modified ? ` -- changed ${esc(d.modified)}` : ''}">
@@ -4150,6 +4181,7 @@ if ($('dd-lib')) {
     $('dd-lib-open').addEventListener('click', () => openLibrary());
     foldControls(lib.fold, $('dd-lib-list'), libSearching, $('dd-lib-expand'), $('dd-lib-collapse'));     // SFM-398
     $('dd-lib-q').addEventListener('input', renderLibrary);
+    searchSwitches('dd-lib-q', renderLibrary);                           // SFM-399
     $('dd-lib-q').addEventListener('keydown', e => {
         if (e.key !== 'Enter') return;
         e.preventDefault();
@@ -4222,7 +4254,7 @@ function sideNote(msg, warn = false) {
 }
 
 function renderSide() {
-    const shown = libMatches(side.docs || [], $('dd-side-q').value);
+    const shown = libMatches(side.docs || [], $('dd-side-q').value, 'dd-side-q');
     const item = d => `
         <div class="dd-lib-item" draggable="true" data-id="${esc(d.id)}" data-kind="${d.kind}"
              title="${esc(d.title || d.name)}&#10;${esc(sourceOf(d))}: ${esc(d.path || d.name)}${d.modified ? ` -- changed ${esc(d.modified)}` : ''}&#10;Click: open -- drag onto a window: replace its document">
@@ -4257,6 +4289,7 @@ if ($('dd-side')) {
     $('dd-side-reload').addEventListener('click', loadSide);
     foldControls(side.fold, $('dd-side-list'), sideSearching, $('dd-side-expand'), $('dd-side-collapse'));  // SFM-398
     $('dd-side-q').addEventListener('input', renderSide);
+    searchSwitches('dd-side-q', renderSide);                             // SFM-399
     $('dd-side-q').addEventListener('keydown', e => {
         if (e.key === 'Escape' && e.target.value) { e.preventDefault(); e.target.value = ''; renderSide(); return; }
         if (e.key !== 'Enter') return;

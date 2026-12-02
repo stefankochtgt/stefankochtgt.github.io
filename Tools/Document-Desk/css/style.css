@@ -216,3 +216,9 @@ main.content.fill .fill-graph > .cy-graph { position: absolute; inset: 0; width:
 .topbar .brand-name small { font-size: 8.5px; font-weight: 500; opacity: .8; letter-spacing: .02em; }
 /* Views that fill the window subtract the top bar's real height (--topbar-h, measured in base.html; 58 px = two
    rows), so a menu that wraps to more rows shrinks them instead of pushing them below the window (SFM-236). */
+
+/* SFM-399: the switches next to a search field -- Aa = capital letters must match, ab = whole words only */
+button.srch-opt { flex: none; padding: 1px 5px; min-width: 24px; font-size: 11px; font-weight: 600; line-height: 1.5;
+    color: var(--muted); background: transparent; border: 1px solid var(--border); }
+button.srch-opt.on { color: var(--accent); background: #dbeafe; border-color: #93c5fd; }
+button.srch-opt.srch-word { text-decoration: underline; text-underline-offset: 2px; }
