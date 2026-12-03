@@ -270,3 +270,78 @@ function connectorElements(nodes, edges) {
     });
     return elements;
 }
+
+// ---- free text labels (SFM-410, user 2026-12-03: "in manual and semi manual fta allow to add labels"): a note placed
+// anywhere on a page, not tied to an event -- Manual FTA, Semi-manual FTA and the standalone. The server keeps them
+// (`text_labels` of the graph answer, `<base>/text-labels` to add / change / delete).
+const TEXT_LABEL_MAX_W = 240, TEXT_LABEL_CHAR = 5.8;
+function textLabelSize(text) {
+    const lines = String(text || '').split('\n');
+    const perLine = (TEXT_LABEL_MAX_W - 16) / TEXT_LABEL_CHAR;
+    const rows = lines.reduce((n, l) => n + Math.max(1, Math.ceil(l.length / perLine)), 0);
+    const longest = Math.max(...lines.map(l => l.length));
+    return { w: Math.min(TEXT_LABEL_MAX_W, Math.max(40, longest * TEXT_LABEL_CHAR + 16)), h: rows * 13 + 10 };
+}
+function textLabelElements(list) {
+    return (list || []).map(l => ({ data: { id: 'tl:' + l.id, tl: l.id, text: l.text, ...textLabelSize(l.text) },
+                                     classes: 'text-label', position: { x: l.x, y: l.y } }));
+}
+const TEXT_LABEL_STYLE = { selector: 'node.text-label', style: {
+    'shape': 'round-rectangle', 'width': 'data(w)', 'height': 'data(h)', 'background-image': 'none',
+    'background-color': '#fffbeb', 'background-opacity': 1, 'border-width': 1, 'border-color': '#d97706',
+    'label': 'data(text)', 'font-size': 10, 'font-weight': 'normal', 'color': '#111', 'text-wrap': 'wrap',
+    'text-max-width': TEXT_LABEL_MAX_W - 16, 'text-valign': 'center', 'text-halign': 'center',
+    'text-margin-y': 0, 'text-margin-x': 0,
+} };
+// Drag = move (saved when dropped), double-click or right-click > Edit text… = change, right-click > Delete.
+// opts: base ('/api/manual-fta' | '/api/semi-manual-fta'), where() -> {analysis?, page}, reload() -> Promise,
+// showMenu(renderedPosition, header, items). Returns { addAt(position) } for the page's "+ Text label here…".
+function wireTextLabels(cy, opts) {
+    const call = async (method, path, body) => {
+        const r = await fetch(opts.base + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {},
+                                                   body: body ? JSON.stringify(body) : undefined });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : (j.detail && j.detail.message) || j.error || r.statusText);
+        return j;
+    };
+    const act = async fn => { try { await fn(); } catch (e) { alert(e.message); } await opts.reload(); };
+    const path = node => '/text-labels/' + encodeURIComponent(node.data('tl'));
+    const edit = node => {
+        const text = window.prompt('Text label:', node.data('text'));
+        if (text !== null && text !== node.data('text')) act(() => call('PUT', path(node), { text }));
+    };
+    cy.nodes('.text-label').grabify();
+    cy.on('dragfree', 'node.text-label', evt => {
+        const p = evt.target.position();
+        act(() => call('PUT', path(evt.target), { x: p.x, y: p.y }));
+    });
+    cy.on('dbltap', 'node.text-label', evt => edit(evt.target));
+    cy.on('cxttap', 'node.text-label', evt => {
+        const node = evt.target;
+        opts.showMenu(evt.renderedPosition, `Text label ${node.data('tl')}`, [
+            { label: 'Edit text…', run: () => edit(node) },
+            { label: 'Delete text label', className: 'danger', run: () => act(() => call('DELETE', path(node))) },
+        ]);
+    });
+    return {
+        addAt(position) {
+            const text = window.prompt('New text label:', '');
+            if (text !== null && text.trim()) act(() => call('POST', '/text-labels', { ...opts.where(), x: position.x, y: position.y, text }));
+        },
+    };
+}
+
+// ---- frame selection (SFM-412): Shift+drag on an empty spot selects every event inside the frame ---------------------
+// Needs `boxSelectionEnabled: true`; `accept(node)` filters, `onBox(nodes)` gets them (the page keeps its own selection,
+// cytoscape's own is cleared again).
+function wireBoxSelect(cy, accept, onBox) {
+    let inside = [];
+    cy.on('boxstart', () => { inside = []; });
+    cy.on('box', 'node', evt => { if (accept(evt.target)) inside.push(evt.target); });
+    cy.on('boxend', () => setTimeout(() => {
+        cy.elements(':selected').unselect();
+        const hit = inside.filter((n, i) => inside.indexOf(n) === i);
+        inside = [];
+        if (hit.length) onBox(hit);
+    }, 0));
+}

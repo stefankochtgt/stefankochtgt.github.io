@@ -156,10 +156,65 @@
     }
     const cleanName = n => { n = (n || '').split(/\s+/).filter(Boolean).join(' '); if (!n) throw new FtaError('Give the analysis a name.'); return n.slice(0, 80); };
 
+    // ---- free text labels (SFM-410) -- manual_fta.py :: add_text_label() / update_text_label() / delete_text_label()
+    const TEXT_LABEL_MAX = 500, TEXT_LABEL_XY_MAX = 1e6;
+    function cleanLabelText(text) {
+        const v = String(text ?? '').replace(/\r\n/g, '\n').trim();
+        if (!v) throw new FtaError('A text label needs a text.');
+        if (v.length > TEXT_LABEL_MAX) throw new FtaError(`A text label has at most ${TEXT_LABEL_MAX} characters.`);
+        return v;
+    }
+    function cleanXY(value, name) {
+        const n = (value === null || value === undefined || (typeof value === 'string' && !value.trim())) ? NaN : Number(value);
+        if (!Number.isFinite(n)) throw new FtaError(`${name} must be a number, not '${value}'.`);
+        const v = Math.round(n * 10) / 10 + 0;
+        if (Math.abs(v) > TEXT_LABEL_XY_MAX) throw new FtaError(`${name} is out of range.`);
+        return v;
+    }
+    const labelDict = l => ({ id: l.id, page: l.page, x: l.x, y: l.y, text: l.text });
+    function textLabelsOf(data, analysis, page) {
+        const a = data.analyses.find(x => x.id === analysis) || data.analyses[0];
+        return (a.labels || []).filter(l => l.page === page).map(labelDict);
+    }
+    function findTextLabel(data, id) {
+        for (const a of data.analyses) for (const l of (a.labels || [])) if (l.id === id) return { a, l };
+        throw new FtaError(`There is no text label ${id}.`);
+    }
+    const labelOps = {
+        add(data, b) {
+            const a = b.analysis ? analysisOf(data, b.analysis) : data.analyses[0];
+            const page = String(b.page || '');
+            if (page && !pagesOf(data.tops.filter(x => x.analysis === a.id)).some(p => p.id === page)) {
+                throw new FtaError(`There is no page ${page} in ${a.name}.`);
+            }
+            const used = data.analyses.flatMap(x => x.labels || []).map(l => /^TL-(\d+)$/.exec(l.id)).filter(Boolean).map(m => +m[1] + 1);
+            const n = Math.max(data.counters.TL || 1, ...used);
+            const label = { id: `TL-${n}`, page, x: cleanXY(b.x ?? 0, 'x'), y: cleanXY(b.y ?? 0, 'y'), text: cleanLabelText(b.text) };
+            data.counters.TL = n + 1;
+            (a.labels = a.labels || []).push(label);
+            save(data);
+            return labelDict(label);
+        },
+        update(data, id, b) {
+            const { l } = findTextLabel(data, id);
+            if (b.text !== undefined && b.text !== null) l.text = cleanLabelText(b.text);
+            if (b.x !== undefined && b.x !== null) l.x = cleanXY(b.x, 'x');
+            if (b.y !== undefined && b.y !== null) l.y = cleanXY(b.y, 'y');
+            save(data);
+            return labelDict(l);
+        },
+        remove(data, id) {
+            const { a } = findTextLabel(data, id);
+            a.labels = a.labels.filter(l => l.id !== id);
+            save(data);
+            return id;
+        },
+    };
+
     const ops = {
-        listAnalyses(data) { return data.analyses.map(a => ({ ...a, trees: data.tops.filter(t => t.analysis === a.id).length })); },
+        listAnalyses(data) { return data.analyses.map(a => ({ id: a.id, name: a.name, trees: data.tops.filter(t => t.analysis === a.id).length })); },
         createAnalysis(data, name) { const a = { id: nextAnalysisId(data), name: cleanName(name) }; data.analyses.push(a); save(data); return a; },
-        renameAnalysis(data, id, name) { const a = analysisOf(data, id); a.name = cleanName(name); save(data); return a; },
+        renameAnalysis(data, id, name) { const a = analysisOf(data, id); a.name = cleanName(name); save(data); return { id: a.id, name: a.name }; },
         deleteAnalysis(data, id) {
             analysisOf(data, id);
             if (data.analyses.length === 1) throw new FtaError('The last analysis cannot be deleted -- delete its trees instead.');
@@ -1041,9 +1096,16 @@
             const pageList = pagesOf(tops);
             let page = q.get('page') || '';
             if (!pageList.some(x => x.id === page)) page = pageList.length ? pageList[0].id : '';   // SFM-192
-            return { ...buildGraph(data, analysis, page, q.get('compact') === 'true' ? 1 : Number(q.get('compact')) || 0), pages: pageList, page };
+            return { ...buildGraph(data, analysis, page, q.get('compact') === 'true' ? 1 : Number(q.get('compact')) || 0), pages: pageList, page,
+                     text_labels: textLabelsOf(data, analysis, page) };                      // SFM-410
         }
         if (p === '/api/manual-fta/example-graph') return buildGraph({ tops: exampleTops() }, '');
+        if (p === '/api/manual-fta/text-labels' && method === 'POST') return labelOps.add(data, body || {});     // SFM-410
+        if ((m = /^\/api\/manual-fta\/text-labels\/([^/]+)$/.exec(p))) {
+            const id = decodeURIComponent(m[1]);
+            if (method === 'PUT') return labelOps.update(data, id, body || {});
+            if (method === 'DELETE') return { deleted: labelOps.remove(data, id) };
+        }
         if (p === '/api/manual-fta/trees') return ops.newTree(data, body || {});
         if (p === '/api/manual-fta/events/bulk') return { updated: ops.updateEvents(data, body || {}) };
         if (p === '/api/manual-fta/events/bulk-delete') return { deleted: ops.deleteEvents(data, body || {}) };

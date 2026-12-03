@@ -350,6 +350,8 @@ main.content.fill .fill-graph.with-explorer > #fta-versions { left: 248px; }
                 <tr><td>Change a repeated (dashed) event</td><td>asks: change all occurrences, or only this one (it gets a new ID); <b>Delete…</b> asks: in all places, or only here</td></tr>
                 <tr><th colspan="2">Selecting several</th></tr>
                 <tr><td><kbd>Ctrl</kbd> or <kbd>Shift</kbd> + click</td><td>select / unselect events (blue); an event selected by a plain click before joins them</td></tr>
+                <tr><td><kbd>Shift</kbd> + drag on an empty spot</td><td>a frame: every event inside it is selected (blue) too</td></tr>
+                <tr><td>Right-click an empty spot &rarr; + Text label here&hellip;</td><td>a free text note on the page; drag it to move it, double-click (or right-click) to change or delete it</td></tr>
                 <tr><td>Right-click a selected event</td><td>H category, colour, AND / OR gates or delete for all of them</td></tr>
                 <tr><td>Plain click anywhere, <kbd>Esc</kbd></td><td>clear the selection</td></tr>
                 <tr><th colspan="2">Finding and viewing</th></tr>
@@ -1438,7 +1440,7 @@ for (const el of [document.getElementById('manual-fta-hint'), document.getElemen
 
 function setMoveMode(on) {
     moveModeOn = on;
-    if (cy) { cy.userPanningEnabled(!on); cy.boxSelectionEnabled(false); }
+    if (cy) { cy.userPanningEnabled(!on); cy.boxSelectionEnabled(!on); }    // SFM-412: Shift+drag frame unless moving
 }
 document.addEventListener('keydown', e => { if (e.key === 'Control' && !moveModeOn) setMoveMode(true); });
 document.addEventListener('keyup', e => { if (e.key === 'Control') setMoveMode(false); });
@@ -1635,7 +1637,9 @@ async function loadGraph(options = {}) {
         // smaller zoom steps (SFM-277, user 2026-11-12: "make the zoom slower"): about 10 % per wheel notch instead of
         // cytoscape's default x2.5 (sensitivity 1)
         wheelSensitivity: 0.1,
-        elements: [...data.nodes, ...treeEdges, ...notes, ...connectorElements(data.nodes, data.edges)],
+        boxSelectionEnabled: true,                  // SFM-412: Shift+drag on an empty spot = a selection frame
+        elements: [...data.nodes, ...treeEdges, ...notes, ...connectorElements(data.nodes, data.edges),
+                   ...textLabelElements(data.text_labels)],            // SFM-410: free text labels
         style: [
             { selector: 'node', style: {
                 'shape': 'rectangle', 'width': NODE_W * U, 'height': BLOCK_H * U,
@@ -1675,6 +1679,7 @@ async function loadGraph(options = {}) {
             { selector: 'node.chosen', style: { 'color': '#fff', 'border-width': 1, 'border-style': 'dashed', 'border-color': '#000' } },
             { selector: 'node.renaming', style: { 'label': '' } },
             { selector: 'node.picked', style: { 'overlay-color': '#2563eb', 'overlay-opacity': 0.22, 'overlay-padding': 5 } },
+            TEXT_LABEL_STYLE,                           // SFM-410
             // search (SFM-174): matches marked, the current one stronger, the rest faded
             { selector: 'node.search-dim', style: { 'opacity': 0.25 } },
             { selector: 'node.found', style: { 'overlay-color': '#f59e0b', 'overlay-opacity': 0.22, 'overlay-padding': 6 } },
@@ -1687,8 +1692,20 @@ async function loadGraph(options = {}) {
     else if (cy.zoom() > MAX_FIT_ZOOM) { cy.zoom(MAX_FIT_ZOOM); cy.center(); }   // a small tree is not blown up
     if (options.reveal) reveal(cy.nodes().filter(n => n.data('code') === options.reveal).first());
     cy.on('pan zoom', hideMenu);
-    cy.autoungrabify(true);                         // moving is done by Ctrl+drag below (SFM-123)
+    cy.nodes().not('.text-label').ungrabify();      // moving is done by Ctrl+drag below (SFM-123); text labels are dragged
     setMoveMode(moveModeOn);
+    // SFM-410: free text labels -- drag, double-click / right-click to edit or delete, right-click on the canvas to add
+    const textLabels = options.data ? null : wireTextLabels(cy, {
+        base: '/api/manual-fta', where: () => ({ analysis: analysisId, page: pageId }),
+        reload: () => loadGraph({ keepViewport: true }), showMenu,
+    });
+    // SFM-412: Shift+drag a frame -- every event inside joins the selection (as Ctrl / Shift+click)
+    wireBoxSelect(cy, n => n.data('type') === 'manual_event', nodes => {
+        if (!picked.size && chosen && chosen !== nodes[0].id() && cy.$id(chosen).length) picked.add(chosen);
+        unchoose();
+        nodes.forEach(n => picked.add(n.id()));
+        showPicks();
+    });
     cy.on('tapstart', 'node[type = "manual_event"]', evt => { if (moveModeOn) startDrag(evt.target, evt.position); });
     cy.on('tapdrag', evt => { if (drag) duringDrag(evt.position); });
     cy.on('tapend', () => { if (drag) endDrag(); });
@@ -1755,6 +1772,7 @@ async function loadGraph(options = {}) {
         if (evt.target !== cy && evt.target.hasClass('note'))                  // a label: its event's menu (SFM-278)
             evt = { target: cy.$id(evt.target.data('owner')), renderedPosition: evt.renderedPosition };
         if (evt.target === cy) showMenu(evt.renderedPosition, 'Manual FTA', [{ label: '+ Add top event', run: newTree },
+                                                                             ...(textLabels ? [{ label: '+ Text label here…', run: () => textLabels.addAt(evt.position) }] : []),
                                                                              { label: 'Fit to window', run: () => cy.fit(undefined, 30) }]);
         else if (evt.target.isNode() && evt.target.data('type') === 'manual_event') {
             if (picked.has(evt.target.id()) && picked.size > 1) {
