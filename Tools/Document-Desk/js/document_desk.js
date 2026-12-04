@@ -8,6 +8,7 @@
 import * as pdfjsLib from '../vendor/pdfjs/pdf.min.js';
 // the PDF's own links (SFM-319, from the library plugin like pdf.js), relative to this script as well
 import {drawLinks, resolveDest, namedPage} from './pdf_links.js';
+import {drawTextRefs, findTarget, refLabel, docOf} from './pdf_text_refs.js';     // SFM-431
 // password-protected PDFs (SFM-321): the dialog, the password only in this tab's memory
 import {openPdf, PasswordCancelled, passwordFor} from './pdf_password.js';
 // how a sheet looks as in Excel: fills, borders, table styles, conditional formats (SFM-320)
@@ -1027,6 +1028,11 @@ const pdfViewer = {
             p.div.appendChild(links);
             await drawLinks(page, viewport, links, rt.pdf, link => followPdfLink(w, rt, link));
             if (gen !== rt.renderGen || !p.shown) return;
+            const docs = await refDocs();                  // references written as text (SFM-431)
+            if (gen !== rt.renderGen || !p.shown) return;
+            await drawTextRefs(p.div, text, links, {pdf: rt.pdf, docLink: ref => refDocLink(w, ref, docs),
+                                                    go: ref => followTextRef(w, rt, ref)});
+            if (gen !== rt.renderGen || !p.shown) return;
             p.div.dataset.drawn = '1';
             markPdfPage(w, rt, n);
         } catch (e) {
@@ -1988,6 +1994,90 @@ async function followPdfLink(w, rt, link) {
     if (pdf !== rt.pdf) return;
     remember(w, rt);
     goToPage(w, rt, target.page, y);
+}
+
+// ---- references written as text (SFM-431): "Table 3", "see 7.4.3", "ISO 26262-8:2018, Clause 9" (pdf_text_refs.js)
+
+// The Library's PDFs that carry a standard number ({doc, key, year}), read at most once a minute; none without the
+// Library (the standalone desk asks no server)
+let refDocsCache = null;
+function refDocs() {
+    if (!$('dd-lib')) return Promise.resolve([]);
+    if (refDocsCache && Date.now() - refDocsCache.at < 60000) return refDocsCache.list;
+    const list = readLibrary().then(docs => docs.filter(d => d.kind === 'pdf').map(d => {
+        const id = [d.name, d.title, ...(d.aliases || [])].map(s => docOf(s || '')).find(Boolean);
+        return id ? {doc: d, key: id.key, year: id.year} : null;
+    }).filter(Boolean)).catch(() => []);
+    refDocsCache = {at: Date.now(), list};
+    return list;
+}
+
+// A reference to another document: the Library PDF it names (same year if the reference gives one, else the newest);
+// one that names this window's own document is a reference inside it. Null = no link.
+function refDocLink(w, ref, docs) {
+    let found = docs.filter(c => c.key === ref.doc.key);
+    if (ref.doc.year && found.some(c => c.year === ref.doc.year)) found = found.filter(c => c.year === ref.doc.year);
+    found.sort((a, b) => (b.year || '').localeCompare(a.year || ''));
+    const own = w.libId ? found.find(c => c.doc.id === w.libId) : (docOf(w.name) || {}).key === ref.doc.key ? {self: true} : null;
+    if (own) {
+        if (!ref.ref) return null;
+        ref.self = true;
+        return {title: `Go to ${refLabel(ref.ref)}`};
+    }
+    if (!found.length) return null;
+    ref.lib = found[0].doc;
+    const there = desk.windows.some(o => o.libId === ref.lib.id);
+    return {title: `${there ? 'Go to' : 'Open from the Library:'} ${ref.lib.title || ref.lib.name}${ref.ref ? ', ' + refLabel(ref.ref) : ''}`};
+}
+
+async function followTextRef(w, rt, ref) {
+    if (ref.kind === 'internal' || ref.self) { await goToRef(w, rt, {...ref.ref, bare: !!ref.bare}); return; }
+    if (ref.kind !== 'doc' || !ref.lib) return;
+    let other = [...desk.windows].sort((a, b) => b.z - a.z).find(o => o.kind === 'pdf' && o.libId === ref.lib.id);
+    if (!other) {
+        await loadFromLibrary([ref.lib]);
+        other = [...desk.windows].sort((a, b) => b.z - a.z).find(o => o.kind === 'pdf' && o.libId === ref.lib.id);
+        if (!other) return;
+    }
+    activate(other);
+    const ort = await readyPdf(other);
+    if (!ort) { status(`${other.name} did not open.`, true); return; }
+    ort.el.classList.remove('dd-flash');
+    void ort.el.offsetWidth;
+    ort.el.classList.add('dd-flash');
+    if (ref.ref) await goToRef(other, ort, ref.ref);
+    else status(`${other.name}.`);
+}
+
+// The window's viewer once its PDF is drawn (a new window, or one asking for its password), or null after 60 s
+async function readyPdf(w) {
+    for (let i = 0; i < 600; i++) {
+        const rt = live.get(w.id);
+        if (!desk.windows.includes(w)) return null;
+        if (rt && rt.pdf && pdfViewer.ready(rt)) return rt;
+        await new Promise(r => setTimeout(r, 100));
+    }
+    return null;
+}
+
+// Go to a clause / table / figure / annex of the PDF in window w: by its bookmark, else by the line in its text
+async function goToRef(w, rt, r) {
+    const pdf = rt.pdf, label = refLabel(r);
+    if (!pdf) return;
+    status(`Looking for ${label} in ${w.name}…`);
+    const t = await findTarget(pdf, r, () => pdfText(rt, () => pdf === rt.pdf));
+    if (pdf !== rt.pdf) return;
+    if (!t) { status(`${label} is not found in ${w.name}.`, true); return; }
+    if (t.dest) {
+        const at = await resolveDest(pdf, t.dest);
+        await followPdfLink(w, rt, {dest: t.dest});
+        status(`${w.name}: ${label}${at ? ' (p. ' + at.page + ')' : ''}.`);
+        return;
+    }
+    remember(w, rt);
+    const p = rt.pages[t.page];
+    goToPage(w, rt, t.page, Math.max(0, t.frac * p.div.offsetHeight - 28));
+    status(`${w.name}: ${label} (p. ${t.page}).`);
 }
 
 function followWordLink(w, rt, name) {

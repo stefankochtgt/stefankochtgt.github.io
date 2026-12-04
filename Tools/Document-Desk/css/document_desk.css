@@ -328,6 +328,8 @@ body.dd-side-resizing iframe { pointer-events: none; }
 .dd-links { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
 .dd-links .pdf-link { position: absolute; pointer-events: auto; cursor: pointer; border-radius: 2px; }
 .dd-links .pdf-link:hover { background: rgb(59 130 246 / .14); box-shadow: 0 0 0 1px rgb(59 130 246 / .55); }
+/* references written as text (SFM-431): a dotted line under them, so they are seen as links */
+.dd-links .pdf-link.text-ref { border-radius: 0; border-bottom: 1px dotted rgb(37 99 235 / .7); }
 .dd-body.tool-any .dd-links .pdf-link { pointer-events: none; }
 .dd-wordbox a[href^="#"] { cursor: pointer; }
 /* sheet look (SFM-320): comment mark, icon sets, rotated text */
