@@ -17,6 +17,7 @@ const OR_BOTTOM_R = 37.658, OR_BOTTOM_RISE = 5.75;   // concave bottom edge
 const FILL = '#ADD8E6', STROKE = '#000';
 const ADDED_FILL = '#FDE68A';  // hand-added gates / events in the Semi-manual FTA (SFM-122)
 const OUT_FILL = '#d1d5db';   // fill of events and gates outside the system in scope (SFM-119); text and lines stay black
+const ASSUMED_FILL = '#ECFEFF', ASSUMED_STROKE = '#0891b2';   // assumed failure mode / hazard (SFM-427, as SFM-120)
 // Criticality box to the right of an event's description box, wide enough for "H3+"/"H4+"/"ANY".
 // The node is widened by one box on *both* sides so its centre -- and the connector geometry -- stays on the box.
 const TAG_SIZE = 14, TAG_W = 22, TAG_GAP = 2, TAG_X = BOX_W + TAG_GAP;
@@ -168,7 +169,12 @@ function blockSvg(d) {
     let body = symbolSvg(d.symbol);
     if (!isGate) {
         const stubEnd = d.symbol === 'none' ? LABEL_TOP : d.symbol === 'triangle' || d.symbol === 'transfer' ? TRI_TIP : SYM_TOP;
-        body = `<rect x="0" y="0" width="${BOX_W}" height="${BOX_H}"${d.shared ? ' stroke-dasharray="3 2"' : ''}/>`
+        // SFM-427: an assumed failure mode / hazard -- the Structure View's mark (dotted cyan border, light cyan fill)
+        // (a shared one keeps its dashes, in cyan)
+        const dash = d.shared ? ' stroke-dasharray="3 2"' : '';
+        const look = d.assumed && !d.out_of_scope
+            ? ` fill="${ASSUMED_FILL}" stroke="${ASSUMED_STROKE}" stroke-width="1.3"${dash || ' stroke-dasharray="1.3 1.5"'}` : dash;
+        body = `<rect x="0" y="0" width="${BOX_W}" height="${BOX_H}"${look}/>`
              + `<line x1="${BOX_W / 2}" y1="${BOX_H}" x2="${BOX_W / 2}" y2="${stubEnd}"/>`
              + (pageStart(d)
                 ? `<line x1="${BOX_W / 2}" y1="${SIDE_Y}" x2="${BOX_W / 2 + SIDE_DX}" y2="${SIDE_Y}"/>`
