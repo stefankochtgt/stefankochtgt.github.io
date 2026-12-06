@@ -331,6 +331,8 @@ body.dd-side-resizing iframe { pointer-events: none; }
 /* references written as text (SFM-431): a dotted line under them, so they are seen as links */
 .dd-links .pdf-link.text-ref { border-radius: 0; border-bottom: 1px dotted rgb(37 99 235 / .7); }
 .dd-body.tool-any .dd-links .pdf-link { pointer-events: none; }
+/* a drag that started on a link selects the text below it (SFM-433, pdf_links.js selectThrough) */
+.dd-links.selecting .pdf-link { pointer-events: none; }
 .dd-wordbox a[href^="#"] { cursor: pointer; }
 /* sheet look (SFM-320): comment mark, icon sets, rotated text */
 .dd-sheet td.cm { position: relative; }

@@ -10,6 +10,7 @@
 //                   + part), optionally with ", Clause 9" / ", 7.4.3" / ", Table 10" -- opens that document (the caller
 //                   decides where from, the Desk: from the Library) and goes to the place.
 // Nothing here talks to a server or changes the PDF; only the text the page shows is read.
+import {selectThrough} from './pdf_links.js';
 
 const KEYWORDS = {
     clause: 'Clauses?|clauses?|Subclauses?|subclauses?|Sections?|sections?|Chapters?|chapters?|Kapitel|Abschnitte?|Unterabschnitt|§',
@@ -258,7 +259,7 @@ export async function drawTextRefs(page, textLayer, layer, opts) {
                 a.target = '_blank';
                 a.rel = 'noopener noreferrer';
             } else a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); opts.go(ref, e); });
-            a.addEventListener('pointerdown', e => e.stopPropagation());   // not a text selection / window drag
+            selectThrough(a);                                              // a drag selects the text (SFM-433)
             layer.appendChild(a);
         }
         count++;

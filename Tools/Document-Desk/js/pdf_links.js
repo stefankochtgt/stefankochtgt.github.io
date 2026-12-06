@@ -47,6 +47,62 @@ export function namedPage(named, current, n) {
     return Math.max(1, Math.min(n, p));
 }
 
+// A link lies over its words. A mouse drag that starts on it selects the text below, as anywhere else on the page
+// (SFM-433, user 2026-12-06: "i cannot select text in order to copy it"); a click without moving follows the link.
+// The browser would drag the link itself instead, so the press is taken over: after 4 px the link layer lets the
+// mouse through (`.selecting`) and the selection runs from the text under the start point to the text under the mouse.
+let dragged = false;
+addEventListener('click', e => {               // the click after a drag that ended on a link: no link followed
+    if (dragged && e.target.closest && e.target.closest('.pdf-link')) { e.preventDefault(); e.stopImmediatePropagation(); }
+    dragged = false;
+}, true);
+
+function caretAt(x, y) {
+    let node = null, offset = 0;
+    if (document.caretPositionFromPoint) {
+        const p = document.caretPositionFromPoint(x, y);
+        if (p) { node = p.offsetNode; offset = p.offset; }
+    } else if (document.caretRangeFromPoint) {
+        const r = document.caretRangeFromPoint(x, y);
+        if (r) { node = r.startContainer; offset = r.startOffset; }
+    }
+    // only text of the page: a point between the lines / past a line's end keeps the selection where it is (the text
+    // layer itself as the node would select everything between, in its document order)
+    return node && node.nodeType === Node.TEXT_NODE && node.parentElement.closest('.textLayer') ? {node, offset} : null;
+}
+
+export function selectThrough(a) {
+    a.draggable = false;
+    a.addEventListener('pointerdown', e => {
+        e.stopPropagation();                                     // not a window drag
+        if (e.pointerType !== 'mouse' || e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+        e.preventDefault();                                      // no link drag
+        const layer = a.parentElement, x0 = e.clientX, y0 = e.clientY;
+        let start = null;
+        dragged = false;
+        const move = ev => {
+            if (!start) {
+                if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
+                layer.classList.add('selecting');
+                start = caretAt(x0, y0);
+                if (!start) { end(); return; }
+                dragged = true;
+            }
+            const focus = caretAt(ev.clientX, ev.clientY);
+            if (focus) getSelection().setBaseAndExtent(start.node, start.offset, focus.node, focus.offset);
+        };
+        const end = () => {
+            removeEventListener('pointermove', move, true);
+            removeEventListener('pointerup', end, true);
+            removeEventListener('pointercancel', end, true);
+            layer.classList.remove('selecting');
+        };
+        addEventListener('pointermove', move, true);
+        addEventListener('pointerup', end, true);
+        addEventListener('pointercancel', end, true);
+    });
+}
+
 // The links of one drawn page as <a> elements in `layer` (above the text layer). `go(link)` is called on a click
 // on an internal link (dest / named); web links open in a new tab by themselves. Returns the number of links.
 export async function drawLinks(page, viewport, layer, pdf, go) {
@@ -70,7 +126,7 @@ export async function drawLinks(page, viewport, layer, pdf, go) {
             if (link.dest) resolveDest(pdf, link.dest).then(t => { a.title = t ? `Go to p. ${t.page}` : 'Link target not found in this PDF'; });
             a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); go(link); });
         }
-        a.addEventListener('pointerdown', e => e.stopPropagation());     // not a text selection / window drag
+        selectThrough(a);
         layer.appendChild(a);
     }
     return links.length;
