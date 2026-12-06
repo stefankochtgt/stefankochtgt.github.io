@@ -264,7 +264,12 @@ function mount(w) {
         const act = e.target.closest('button')?.dataset.act;
         if (act) ACTIONS[act](w);
     });
+    // scroll together (SFM-434): only a scroll the user makes in this window leads the others
+    rt.body.addEventListener('wheel', e => { if (e.ctrlKey) syncLead = null; else leadScroll(w); }, {passive: true});
+    rt.body.addEventListener('keydown', e => { if (SCROLL_KEYS.has(e.key)) leadScroll(w); });
+    rt.body.addEventListener('pointerdown', e => { if (e.target === rt.body) leadScroll(w, true); });   // its scroll bar
     rt.body.addEventListener('scroll', () => {
+        syncScroll(w, rt);
         if (rt.tracking) return;
         rt.tracking = true;
         requestAnimationFrame(() => { rt.tracking = false; if (VIEWERS[w.kind].ready(rt)) VIEWERS[w.kind].track(w, rt); });
@@ -429,6 +434,46 @@ function toggleMax(w) {
     paint(w);
     saveSoon();
 }
+
+// ---- scroll together (SFM-434, user 2026-12-06: "add function side by side ... i mean scroll synschronized")
+// A scroll the user makes in one window (wheel, scroll keys, its scroll bar) moves every other shown document window by
+// the same amount, scaled by the zoom ratio (the same length of document). Each window keeps its own place, so two
+// versions lined up by hand stay lined up. Scrolls the app makes (opening, zoom, a link, a search hit) lead nothing.
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+let syncLead = null;                   // {id, until, held}: the window the user is scrolling
+function leadScroll(w, held = false) {
+    if (desk.sync) syncLead = {id: w.id, until: performance.now() + 600, held};
+}
+const endHeld = () => { if (syncLead && syncLead.held) syncLead = null; };
+addEventListener('pointerup', endHeld, true);
+addEventListener('pointercancel', endHeld, true);
+addEventListener('blur', endHeld);
+
+function syncScroll(w, rt) {
+    const top = rt.body.scrollTop, left = rt.body.scrollLeft;
+    const dy = top - (rt.syncTop || 0), dx = left - (rt.syncLeft || 0);       // a body starts at 0 without an event
+    rt.syncTop = top;
+    rt.syncLeft = left;
+    const lead = syncLead;
+    if (!desk.sync || !lead || lead.id !== w.id || (!lead.held && performance.now() > lead.until) || (!dy && !dx)) return;
+    if (!lead.held) lead.until = performance.now() + 600;          // a smooth scroll still running
+    for (const o of desk.windows) {
+        const ort = o !== w && !o.min && o.kind !== 'app' && live.get(o.id);
+        if (!ort || !VIEWERS[o.kind].ready(ort)) continue;
+        const k = (o.zoom || 1) / (w.zoom || 1), b = ort.body;
+        // fractions are kept (a scroll offset is whole pixels): zoom ratios don't let the windows drift apart
+        const baseY = Math.abs(b.scrollTop - (ort.syncWantY ?? -9)) < 1.5 ? ort.syncWantY : b.scrollTop;
+        const baseX = Math.abs(b.scrollLeft - (ort.syncWantX ?? -9)) < 1.5 ? ort.syncWantX : b.scrollLeft;
+        ort.syncWantY = Math.max(0, Math.min(b.scrollHeight - b.clientHeight, baseY + dy * k));
+        ort.syncWantX = Math.max(0, Math.min(b.scrollWidth - b.clientWidth, baseX + dx * k));
+        b.scrollTop = ort.syncWantY;
+        b.scrollLeft = ort.syncWantX;
+        ort.syncTop = b.scrollTop;                                 // its own scroll event leads nothing
+        ort.syncLeft = b.scrollLeft;
+    }
+}
+
+function setSync(on) { desk.sync = on; $('dd-sync').classList.toggle('on', on); if (!on) syncLead = null; }
 
 const ACTIONS = {
     save: w => saveFile(w),
@@ -4047,6 +4092,11 @@ $('dd-delete-layout').addEventListener('click', () => {
     saveSoon();
 });
 $('dd-slim').addEventListener('click', () => { setSlim(!desk.slim); saveSoon(); });
+$('dd-sync').addEventListener('click', () => {
+    setSync(!desk.sync);
+    status(desk.sync ? 'Scroll together: on -- scrolling one window scrolls the others by the same amount.' : 'Scroll together: off.');
+    saveSoon();
+});
 $('dd-clean').addEventListener('click', () => { setClean(!desk.clean); saveSoon(); });
 $('dd-present').addEventListener('click', () => {
     if (!stage.requestFullscreen) { status('This browser has no full screen for a page part.', true); return; }
@@ -4430,6 +4480,7 @@ async function init() {
     if (top) { activeId = top.id; desk.windows.forEach(paint); }
     setSlim(!!desk.slim);
     setClean(!!desk.clean);
+    setSync(!!desk.sync);
     if ($('dd-side')) {
         if (desk.sideW) setSideWidth(desk.sideW);
         if (typeof desk.side === 'boolean') setSide(desk.side, false);     // the user's own choice
