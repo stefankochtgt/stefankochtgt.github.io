@@ -85,6 +85,35 @@
 </div>
 </div>
 
+<script>
+// SFM-453: when the desk's program does not start (e.g. the browser still holds a file of the previous version, so an
+// import fails), say so on the desk -- before, every button simply did nothing.
+(() => {
+    let why = '';
+    addEventListener('error', e => {
+        if (why) return;
+        const src = e.target && e.target.src;
+        why = e.message || (src ? 'could not load ' + src.replace(location.origin, '') : '');
+    }, true);
+    addEventListener('load', () => {
+        let tries = 0;
+        const check = () => {
+            if (window.documentDesk) return;
+            if (++tries < 20) { setTimeout(check, 250); return; }
+            const text = 'The Document Desk did not start, so its buttons do nothing. Reload the page with Ctrl+F5 '
+                + '(the browser may still hold files of an older version).' + (why ? ' Detail: ' + why : '');
+            const box = document.getElementById('dd-empty'), msg = document.createElement('div');
+            msg.id = 'dd-broken';
+            msg.className = 'dd-broken';
+            msg.textContent = text;
+            if (box) box.replaceChildren(msg);
+            const bar = document.getElementById('dd-status');
+            if (bar) { bar.textContent = text; bar.classList.add('warn'); }
+        };
+        check();
+    });
+})();
+</script>
 <script type="module" src="js/document_desk.js"></script>
 
         <div class="standalone-note">Your documents are opened in this browser and kept there with the desk (nothing is uploaded); Save writes an edited sheet back into its file (Chrome, Edge).
