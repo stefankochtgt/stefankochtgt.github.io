@@ -228,6 +228,7 @@ function mount(w) {
         <button type="button" data-act="top" title="Always on top of the other windows">📌</button>
         <button type="button" data-act="lock" title="Lock place and size -- Arrange leaves the window where it is">🔓</button>
         <button type="button" data-act="min" title="Minimize: into the tray below the bar -- the other windows are arranged again; click it there to bring it back">▁</button>
+        <button type="button" data-act="others" title="Close all other PDFs on the desk -- this one stays (SFM-480)">⊠</button>
         <button type="button" data-act="max" title="Fill the desk / back (or double-click the title bar)">▢</button>
         <button type="button" data-act="close" title="Close">✕</button></span></div>
         <div class="dd-body" tabindex="-1"></div><div class="dd-tabs" hidden></div><div class="dd-notes" hidden></div>`
@@ -297,6 +298,7 @@ function labelWindow(w) {
     // a PDF's 💾 saves its notes into the file; a Library PDF's notes are already in the Library's file
     rt.head.querySelector('[data-act="save"]').hidden = !EDITABLE[w.kind] || (w.kind === 'pdf' && !!w.libId);
     rt.head.querySelector('[data-act="notes"]').hidden = w.kind !== 'pdf';
+    rt.head.querySelector('[data-act="others"]').hidden = w.kind !== 'pdf';     // SFM-480
     // SFM-301: only a file of the Library has a known place on this PC (the browser never tells where a dropped file is)
     rt.head.querySelector('[data-act="reveal"]').hidden = !REVEAL || !w.libId;
     rt.head.querySelector('[data-act="hl"]').hidden = rt.head.querySelector('[data-act="note"]').hidden =
@@ -378,6 +380,20 @@ function closeWindow(w, force = false) {
     renderTray();
     saveNow();
     findDocsChanged();
+}
+
+// SFM-480 (user 2026-12-11: "in the document desk add a function in close all other pdfs in the top bar of a pdf"):
+// every other PDF window goes, minimized ones too; other kinds of window stay. PDFs with notes not saved into their
+// file are named and asked about once (one question for all, not one per window).
+function closeOtherPdfs(w) {
+    const others = desk.windows.filter(o => o !== w && o.kind === 'pdf');
+    if (!others.length) { status('There is no other PDF on the desk.'); return; }
+    const dirty = others.filter(o => o.dirty);
+    if (dirty.length && !confirm(`${dirty.length === 1 ? 'This PDF has' : 'These PDFs have'} notes that are not saved into the file: `
+            + `${dirty.map(o => `"${o.name}"`).join(', ')}. Close ${others.length === 1 ? 'it' : 'all other PDFs'} anyway?`)) return;
+    others.forEach(o => closeWindow(o, true));
+    if (w.min) restore(w); else activate(w);
+    status(`Closed ${others.length} other PDF${others.length === 1 ? '' : 's'}.`);
 }
 
 // ---- minimized windows (SFM-315): hidden, a button each in the tray; arranging leaves them out
@@ -495,6 +511,7 @@ const ACTIONS = {
     max: toggleMax,
     min: w => minimize(w),
     close: w => closeWindow(w),
+    others: w => closeOtherPdfs(w),
 };
 
 const clampZoom = z => Math.min(4, Math.max(0.1, Math.round(z * 100) / 100));
