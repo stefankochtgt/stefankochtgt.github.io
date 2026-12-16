@@ -351,3 +351,10 @@ body.dd-side-resizing iframe { pointer-events: none; }
 .dd-wcomment.done { opacity: .7; }
 .dd-wcomment .dd-done { color: #047857; font-weight: 600; }
 .dd-cflash { outline: 3px solid #d97706; outline-offset: 1px; border-radius: 2px; transition: outline-color .6s; }
+
+/* SFM-483: a path field in the From Library dialog; the cover of a tab that handed the desk to a newer one */
+.dd-lib-path { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+.dd-lib-path input { flex: 1; min-width: 0; }
+.dd-lib-path[hidden] { display: none; }
+.dd-handed { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
+             background: rgba(248, 250, 252, .92); font-size: 15px; text-align: center; line-height: 1.8; }

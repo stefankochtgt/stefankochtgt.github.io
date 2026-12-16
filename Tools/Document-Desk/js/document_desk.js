@@ -38,6 +38,8 @@ const stage = $('dd-stage');
 // Notes in PDFs (SFM-271): shown everywhere (read from the PDF by pdf.js); written only in the workbench, which has the
 // app to write PDF annotations (data-notes on the stage); the standalone Desk shows them read-only
 const NOTES_ON = stage.dataset.notes === '1';
+// SFM-470: Reword with AI in the note editors -- only in the workbench with the "ai" plugin (never in the standalone)
+const AI_ON = stage.dataset.ai === '1';
 const NOTE_COLORS = {yellow: '#ffdb33', green: '#8ce673', blue: '#80bfff', pink: '#ff99cc', red: '#ff7366'};
 // Tools as windows (SFM-272): a page of the workbench in a frame -- only in the workbench, the tools its plugins allow
 // (data-apps on the stage); the standalone Desk has none
@@ -89,13 +91,16 @@ function storageFailed(e) {
 // A change is saved 250 ms after the last one, but never later than 1 s after the first unsaved one: steady
 // scrolling / zooming / typing must not keep postponing it (a reload then would lose the desk)
 let saveTimer = 0, unsavedSince = 0;
+let handedOver = false;                       // SFM-483: this tab gave the desk to a newer one -- it saves nothing more
 const saveNow = () => {
     clearTimeout(saveTimer);
     saveTimer = 0;
     unsavedSince = 0;
-    db.putState(JSON.parse(JSON.stringify(desk))).catch(storageFailed);
+    if (handedOver) return Promise.resolve();
+    return db.putState(JSON.parse(JSON.stringify(desk))).catch(storageFailed);
 };
 const saveSoon = () => {
+    if (handedOver) return;
     clearTimeout(saveTimer);
     if (!unsavedSince) unsavedSince = Date.now();
     saveTimer = setTimeout(saveNow, Math.max(0, Math.min(250, unsavedSince + 1000 - Date.now())));
@@ -3494,8 +3499,22 @@ function showNote(w, rt, key, scrollPage) {
     rt.body.scrollTop = p.div.offsetTop + y - rt.body.clientHeight / 3;
 }
 
+// SFM-470: "AI…" beside Cancel / Save -- the proposal replaces the text in the editor (saved with Save as usual)
+function rewordButton(ta, about = {}) {
+    if (!AI_ON || !window.RewordDialog) return null;
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'secondary'; b.dataset.ed = 'reword'; b.textContent = 'AI…';
+    b.title = 'Reword the note with AI (checked by the program; nothing changes until you accept)';
+    b.onclick = e => {
+        e.stopPropagation();
+        window.RewordDialog.forNote({ text: ta.value, document: about.document || '', page: about.page ?? null,
+                                      onAccept: after => { ta.value = after; ta.focus(); } });
+    };
+    return b;
+}
+
 // A small editor on page p at (left, top); resolves with the text, or null (cancel)
-function noteEditor(parent, left, top, title, initial = '') {
+function noteEditor(parent, left, top, title, initial = '', about = {}) {
     document.querySelectorAll('.dd-editor').forEach(e => e.remove());
     const ed = document.createElement('div');
     ed.className = 'dd-editor';
@@ -3509,6 +3528,8 @@ function noteEditor(parent, left, top, title, initial = '') {
     parent.appendChild(ed);
     const ta = ed.querySelector('textarea');
     ta.value = initial;
+    const ai = rewordButton(ta, about);
+    if (ai) ed.querySelector('[data-ed=cancel]').before(ai);
     ta.focus();
     return new Promise(resolve => {
         const done = v => { ed.remove(); resolve(v); };
@@ -3527,7 +3548,7 @@ async function addNoteAt(w, rt, n, e) {
     if (!p || !p.viewport) return;
     const r = p.div.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     const [px, py] = p.viewport.convertToPdfPoint(x, y);
-    const text = await noteEditor(p.div, x + 6, y + 6, 'New note');
+    const text = await noteEditor(p.div, x + 6, y + 6, 'New note', '', { document: w.libId || w.name, page: n });
     if (text === null) return;
     if (!text.trim()) { status('A note needs a text.', true); return; }
     await writeNote(w, rt, {action: 'add', page: n, kind: 'note', text, color: desk.noteColor || 'yellow', point: [px, py]});
@@ -3581,7 +3602,8 @@ async function highlightSelection(w, rt) {
     }
     window.getSelection().removeAllRanges();
     const text = await noteEditor(p.div, v.left + v.width - 240, v.top + v.height + 6,
-        `Highlight${marked ? ': “' + (marked.length > 40 ? marked.slice(0, 40) + '…' : marked) + '”' : ''} -- comment (optional)`);
+        `Highlight${marked ? ': “' + (marked.length > 40 ? marked.slice(0, 40) + '…' : marked) + '”' : ''} -- comment (optional)`,
+        '', { document: w.libId || w.name, page: last });
     preview.forEach(m => m.remove());
     if (text === null) return;
     for (const n of pages)
@@ -3610,6 +3632,8 @@ function editInList(w, rt, item, key) {
     item.querySelector('.text').replaceWith(box);
     const ta = box.querySelector('textarea');
     ta.value = note.text;
+    const ai = rewordButton(ta, { document: w.libId || w.name, page: note.page ?? null });   // SFM-470
+    if (ai) box.querySelector('[data-ed=cancel]').before(ai);
     ta.focus();
     const save = () => writeNote(w, rt, {action: 'update', key, text: ta.value});
     box.querySelector('[data-ed=save]').onclick = e => { e.stopPropagation(); save(); };
@@ -4141,6 +4165,7 @@ async function openLibrary(w = null) {
     const dlg = $('dd-lib');
     lib.chosen.clear();
     lib.replace = w ? w.id : null;
+    if ($('dd-lib-path-row')) $('dd-lib-path-row').hidden = !!w;        // SFM-483: not while replacing a window
     $('dd-lib-title').textContent = w ? `Replace “${w.name}” with a Library document` : 'Documents from the Library';
     $('dd-lib-q').value = '';
     libNote('');
@@ -4488,7 +4513,144 @@ if ($('dd-side')) {
     $('dd-side-grip').addEventListener('dblclick', () => { setSideWidth(300); saveSoon(); });
 }
 
+// ---------------------------------------------------------------- a file of this PC through the Library (SFM-483)
+// Send to > Integrity Workbench (the offline package's start script) opens /document-desk?lib=<ids>; a path pasted on
+// the desk (Explorer: Ctrl+Shift+C) or typed in the From Library dialog is looked up by the app (find-in-library: the
+// file itself in a library folder, or a copy with the same contents) and the Library's document opens. The browser
+// never reads the file; the app answers only its own pages on this PC (header X-Safety-Model: find).
+const PATH_LINE = /^"?(?:[A-Za-z]:\\|\\\\)[^"<>|?*\r\n]+"?$/;
+function pathLines(text) {
+    const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    return lines.length && lines.every(l => PATH_LINE.test(l)) ? lines : null;
+}
+
+// The Library documents `ids` on the desk: one already there comes to the front, the others are loaded. Answers how
+// many of them the Library has (that the desk can show).
+async function openLibIds(ids) {
+    const docs = await readLibrary();
+    const known = ids.map(id => docs.find(d => d.id === id)).filter(Boolean);
+    const fresh = [], there = [];
+    for (const d of known) {
+        const w = [...desk.windows].sort((a, b) => b.z - a.z).find(o => o.libId === d.id);
+        if (!w) fresh.push(d);
+        else { there.push(w); if (w.min) restore(w); else activate(w); }
+    }
+    if (fresh.length) await loadFromLibrary(fresh);
+    else if (there.length) status(`${there.length === 1 ? `“${there[0].name}” is` : 'They are'} on the desk already.`);
+    return known.length;
+}
+
+async function openPaths(paths) {
+    status(`Looking for ${paths.length === 1 ? 'the file' : paths.length + ' files'} in the Library…`);
+    let results;
+    try {
+        const r = await fetch('/document-desk/api/find-in-library', {method: 'POST',
+            headers: {'Content-Type': 'application/json', 'X-Safety-Model': 'find'}, body: JSON.stringify({paths})});
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+        results = data.results || [];
+    } catch (e) {
+        status(`Not looked up in the Library: ${e.message}.`, true);
+        return false;
+    }
+    const found = results.filter(x => x.id);
+    const notes = results.filter(x => !x.id && !x.error).map(x => `${x.name} (${x.folder}) is not in the Library -- `
+        + `put it into a Library folder${LOCAL_FILES ? ' or drop it on the desk' : ''}`);
+    notes.push(...results.filter(x => x.error).map(x => x.error));
+    if (found.length) {
+        try {
+            if (!await openLibIds(found.map(x => x.id))) notes.push('the Library document is not one the desk can show');
+        } catch (e) { notes.push(`Library not read: ${e.message}`); }
+    }
+    const copies = found.filter(x => x.how === 'copy');
+    if (notes.length) status(notes.join('. ') + '.', true);
+    else if (copies.length) status(copies.map(x => `${x.name} = ${x.id} “${x.title}”`).join(', ')
+        + ` -- the Library's document with the same contents is open (notes go into the Library's file).`);
+    return found.length > 0;
+}
+
+// Ctrl+V of a copied path anywhere on the desk (not in a field, not into a sheet)
+document.addEventListener('paste', e => {
+    if (!$('dd-lib') || sheetTarget()) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('input, textarea, select, dialog, [contenteditable]:not([contenteditable="false"])')) return;
+    const paths = pathLines(e.clipboardData && e.clipboardData.getData('text/plain'));
+    if (!paths) return;
+    e.preventDefault();
+    openPaths(paths);
+});
+
+if ($('dd-lib-path')) {
+    const go = async () => {
+        const paths = pathLines($('dd-lib-path').value);
+        if (!paths) { libNote('A full path, e.g. "C:\\Documents\\Spec.pdf" -- in Explorer, Ctrl+Shift+C on the file copies it.', true); return; }
+        $('dd-lib').close();
+        $('dd-lib-path').value = '';
+        await openPaths(paths);
+    };
+    $('dd-lib-path').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+    $('dd-lib-path-go').addEventListener('click', go);
+}
+
+// One desk at a time: every Send to opens a new tab. The new tab takes the desk over -- the others save, then stop
+// saving and say where the desk went. A tab with unsaved changes in a window keeps the desk and opens the documents
+// itself (nothing is lost); the new tab then says so.
+const deskChannel = 'BroadcastChannel' in window ? new BroadcastChannel('document-desk') : null;
+const TAB_ID = Math.random().toString(36).slice(2);
+function coverHandedOver(text) {
+    handedOver = true;
+    if (document.querySelector('.dd-handed')) return;
+    const cover = document.createElement('div');
+    cover.className = 'dd-handed';
+    cover.innerHTML = `<div>${text}<br>Close this tab, or <button type="button">take the desk back here</button>.</div>`;
+    cover.querySelector('button').addEventListener('click', () => location.reload());
+    document.body.appendChild(cover);
+}
+if (deskChannel) deskChannel.addEventListener('message', async e => {
+    const m = e.data || {};
+    if (m.type !== 'take' || handedOver || m.from === TAB_ID) return;
+    if (desk.windows.some(w => w.dirty)) {
+        deskChannel.postMessage({type: 'kept', to: m.from});
+        if (m.lib && m.lib.length) openLibIds(m.lib).catch(err => status(`Library not read: ${err.message}.`, true));
+        return;
+    }
+    await saveNow();
+    deskChannel.postMessage({type: 'given', to: m.from});
+    coverHandedOver('<b>The desk is open in a newer tab</b> (a document was sent to it from Explorer).');
+});
+
+// Before this tab reads the desk: the other desk tabs hand it over (or one keeps it). True = this tab has the desk.
+function takeDesk(ids) {
+    if (!deskChannel) return Promise.resolve(true);
+    return new Promise(resolve => {
+        let kept = false;
+        const hear = e => { const m = e.data || {}; if (m.to === TAB_ID && m.type === 'kept') kept = true; };
+        deskChannel.addEventListener('message', hear);
+        deskChannel.postMessage({type: 'take', from: TAB_ID, lib: ids});
+        setTimeout(() => { deskChannel.removeEventListener('message', hear); resolve(!kept); }, 600);
+    });
+}
+
 async function init() {
+    const asked = $('dd-lib') ? (new URLSearchParams(location.search).get('lib') || '').split(',')
+        .filter(id => /^[A-Za-z0-9_.-]{1,40}$/.test(id)) : [];
+    if (asked.length) {
+        history.replaceState(null, '', location.pathname);
+        if (!await takeDesk(asked)) {
+            coverHandedOver('<b>Opened on the Document Desk in your other tab</b> -- it has unsaved changes, so it '
+                + 'keeps the desk. Switch to that tab.');
+            return;
+        }
+    }
+    await restoreDesk();
+    if (asked.length) {
+        try {
+            if (!await openLibIds(asked)) status(`Not in the Library (any more): ${asked.join(', ')}.`, true);
+        } catch (e) { status(`Library not read: ${e.message}.`, true); }
+    }
+}
+
+async function restoreDesk() {
     let saved = null;
     try { saved = await db.getState(); } catch (e) { storageFailed(e); }
     if (saved && Array.isArray(saved.windows)) Object.assign(desk, saved);
