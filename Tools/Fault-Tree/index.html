@@ -346,8 +346,8 @@ main.content.fill .fill-graph.with-explorer > #fta-versions { left: 248px; }
                 <tr><td>Right-click an event</td><td>selects it (red, as a click does) and opens its menu: add below, edit, add / edit / remove the label (the boxed text right of it), AND / OR, make gate / basic event, move left / right, H category / ASIL, colour, delete</td></tr>
                 <tr><th colspan="2">Moving and copying</th></tr>
                 <tr><td>Phone / tablet</td><td>tap = click, <strong>long-press</strong> = right-click; the event menu has <em>Select</em> and <em>Move / copy to…</em> (then tap the gate); pinch zooms</td></tr>
-                <tr><td><kbd>Ctrl</kbd> + drag onto a gate</td><td>menu: move here, copy (same IDs = the same event, dashed box), copy with new IDs</td></tr>
-                <tr><td>Change a repeated (dashed) event</td><td>asks: change all occurrences, or only this one (it gets a new ID); <b>Delete…</b> asks: in all places, or only here</td></tr>
+                <tr><td><kbd>Ctrl</kbd> + drag onto a gate</td><td>menu: move here, copy (same IDs = the same event, a star behind the ID), copy with new IDs</td></tr>
+                <tr><td>Change a repeated event (ID with a star)</td><td>asks: change all occurrences, or only this one (it gets a new ID); <b>Delete…</b> asks: in all places, or only here</td></tr>
                 <tr><th colspan="2">Selecting several</th></tr>
                 <tr><td><kbd>Ctrl</kbd> or <kbd>Shift</kbd> + click</td><td>select / unselect events (blue); an event selected by a plain click before joins them</td></tr>
                 <tr><td><kbd>Shift</kbd> + drag on an empty spot</td><td>a frame: every event inside it is selected (blue) too</td></tr>
@@ -1827,7 +1827,7 @@ const TOUR = [
         below them. EV-2 has a <b>colour</b> (yellow) and the criticality <b>QM</b>; EV-1 has none, so no square is drawn.</p>
         <p>Criticalities: H1&ndash;H4+, ANY, QM, ASIL A&ndash;D (in the Integrity Workbench: those of the project's profile).</p>` },
     { nodes: tourNodes('EV-3'), title: 'Repeated event', text: `<p>The <b>same fuse</b> feeds both lamps, so EV-3 appears twice
-        &ndash; with the same ID it is the same event, drawn with a <b>dashed</b> box.</p><p>When you change one, you are
+        &ndash; with the same ID it is the same event, drawn with a <b>star</b> behind its ID (EV-3*).</p><p>When you change one, you are
         asked: change <b>all occurrences</b>, or <b>only this one</b> (it then gets a new ID and becomes independent).</p>` },
     { nodes: tourNodes('EV-1'), enter: () => choose(tourNodes('EV-1')().first()), leave: unchoose, title: 'Select, rename, edit',
         text: `<p>A <b>click</b> (tap) selects an event &ndash; red with a dashed frame. A <b>second click</b> on its title (or ${K('F2')})

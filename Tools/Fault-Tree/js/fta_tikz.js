@@ -88,13 +88,17 @@
         return [];
     }
 
+    // = fta_tikz.py :: code_text(): a repeated event gets a star behind its ID instead of a dashed box (SFM-484)
+    function codeText(data) {
+        return (data.code || '') + (data.shared ? '*' : '');
+    }
+
     function block(data, cx, cy) {
         const left = cx - BOX_W / 2, top = cy - BLOCK_H / 2;
         const isGate = (data.type || '').endsWith('_gate');
         const fill = data.tikz_fill || (data.added ? ADDED_FILL : FILL);
         let lines = symbol(data.symbol || '', left + SYM_X, top + SYM_TOP, fill);
         if (isGate) return lines;
-        const dashed = data.shared ? ', dashed' : '';
         const corner = !!data.compact && !!data.tag;
         const stubEnd = top + (data.symbol === 'none' ? LABEL_TOP : data.symbol === 'triangle' || data.symbol === 'transfer' ? TRI_TIP : SYM_TOP);
         const side = [];
@@ -106,13 +110,13 @@
             if (data.from_page) side.push(text(sx, sy + SIDE_TRI_H * 0.68, String(data.from_page), SIDE_FONT));   // SFM-193
         }
         lines = [
-            `\\path[draw, fill=${fill}${dashed}] ${pt(left, top)} rectangle ${pt(left + BOX_W, top + BOX_H)};`,
+            `\\path[draw, fill=${fill}] ${pt(left, top)} rectangle ${pt(left + BOX_W, top + BOX_H)};`,
             `\\draw ${pt(cx, top + BOX_H)} -- ${pt(cx, stubEnd)};`,
         ].concat(side, lines, [
             `\\path[draw, fill=${fill}] ${pt(left + LABEL_X, top + LABEL_TOP)}`
             + ` rectangle ${pt(left + LABEL_X + LABEL_W, top + LABEL_TOP + LABEL_H)};`,
             title(cx, top + BOX_H / 2 + (corner ? C_TITLE_DROP / 2 : 0), data.label || '', corner ? TITLE_H - C_TITLE_DROP : TITLE_H),
-            text(cx, top + LABEL_TOP + LABEL_H / 2, esc(data.code || ''), CODE_FONT),
+            text(cx, top + LABEL_TOP + LABEL_H / 2, esc(codeText(data)), CODE_FONT),   // star = repeated event (SFM-484)
         ]);
         if (data.symbol === 'transfer' && data.page_number)
             lines.push(text(cx, top + (LABEL_TOP + LABEL_H + BLOCK_H) / 2 + 1, `p.~${data.page_number}`, PAGE_FONT));

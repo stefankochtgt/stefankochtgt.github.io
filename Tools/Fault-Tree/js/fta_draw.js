@@ -164,16 +164,21 @@ function tagSvg(x, y, value) {
          + ` fill="#000" stroke="none">${escapeXml(value)}</text>`;
 }
 
+// the ID as drawn in the label box: a repeated event (same cause / event in several places) gets a star behind it
+// instead of a dashed box (SFM-484, user 2026-12-16) -- fta_tikz.py / standalone/fta_tikz.js :: code_text() the same
+function codeText(d) {
+    return (d.code || '') + (d.shared ? '*' : '');
+}
+
 function blockSvg(d) {
     const isGate = d.type === 'or_gate' || d.type === 'and_gate';
     let body = symbolSvg(d.symbol);
     if (!isGate) {
         const stubEnd = d.symbol === 'none' ? LABEL_TOP : d.symbol === 'triangle' || d.symbol === 'transfer' ? TRI_TIP : SYM_TOP;
-        // SFM-427: an assumed failure mode / hazard -- the Structure View's mark (dotted cyan border, light cyan fill)
-        // (a shared one keeps its dashes, in cyan)
-        const dash = d.shared ? ' stroke-dasharray="3 2"' : '';
+        // SFM-427: an assumed failure mode / hazard -- the Structure View's mark (dotted cyan border, light cyan fill).
+        // A repeated event keeps a solid box: its ID gets a star (codeText(), SFM-484)
         const look = d.assumed && !d.out_of_scope
-            ? ` fill="${ASSUMED_FILL}" stroke="${ASSUMED_STROKE}" stroke-width="1.3"${dash || ' stroke-dasharray="1.3 1.5"'}` : dash;
+            ? ` fill="${ASSUMED_FILL}" stroke="${ASSUMED_STROKE}" stroke-width="1.3" stroke-dasharray="1.3 1.5"` : '';
         body = `<rect x="0" y="0" width="${BOX_W}" height="${BOX_H}"${look}/>`
              + `<line x1="${BOX_W / 2}" y1="${BOX_H}" x2="${BOX_W / 2}" y2="${stubEnd}"/>`
              + (pageStart(d)
@@ -186,7 +191,7 @@ function blockSvg(d) {
              + body
              + `<rect x="${LABEL_X}" y="${LABEL_TOP}" width="${LABEL_W}" height="${LABEL_H}"/>`
              + `<text x="${BOX_W / 2}" y="${LABEL_TOP + LABEL_H / 2}" dominant-baseline="central" text-anchor="middle"`
-             + ` font-family="Arial, Helvetica, sans-serif" font-size="7.5" fill="${d.text_color || '#000'}" stroke="none">${escapeXml(d.code)}</text>`
+             + ` font-family="Arial, Helvetica, sans-serif" font-size="7.5" fill="${d.text_color || '#000'}" stroke="none">${escapeXml(codeText(d))}</text>`
              + (d.symbol === 'transfer' && d.page_number
                 ? `<text x="${BOX_W / 2}" y="${TRANSFER_TEXT_Y}" dominant-baseline="central" text-anchor="middle"`
                   + ` font-family="Arial, Helvetica, sans-serif" font-size="9" font-weight="bold" fill="${d.text_color || '#000'}"`
