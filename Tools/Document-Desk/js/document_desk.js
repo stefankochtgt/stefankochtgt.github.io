@@ -45,6 +45,13 @@ const NOTE_COLORS = {yellow: '#ffdb33', green: '#8ce673', blue: '#80bfff', pink:
 // (data-apps on the stage); the standalone Desk has none
 const APPS = {ocr: {name: 'Text from screenshot', url: '/mini-tools?tool=ocr'}, 'manual-fta': {name: 'Manual FTA', url: '/manual-fta'}};
 const APP_IDS = (stage.dataset.apps || '').split(/\s+/).filter(id => APPS[id]);
+// Folders of this PC in place of the Library (SFM-485): the standalone Desk only (data-folders on the stage), which has
+// no Library -- the same list beside the desk and the same dialog, read in this browser, nothing uploaded
+const FOLDERS = stage.dataset.folders === '1';
+const SRC = FOLDERS ? 'your folders' : 'the Library';
+const FROM_SRC = FOLDERS ? 'From folders…' : 'From Library…';
+// the document a window shows from the Library (libId) or from a folder of this PC (srcId)
+const docKey = w => w.libId || w.srcId || null;
 const MARKUP = new Set(['Text', 'FreeText', 'Highlight', 'Underline', 'StrikeOut', 'Squiggly', 'Square', 'Circle', 'Ink',
     'Line', 'Polygon', 'PolyLine', 'Stamp', 'Caret', 'FileAttachment']);
 const desk = {windows: [], arrange: '', layouts: {}, slim: false, clean: false, nextId: 1, z: 1};
@@ -77,6 +84,8 @@ const db = (() => {
         deleteFile: id => run('files', 'readwrite', s => s.delete(id)),
         getState: () => run('state', 'readonly', s => s.get('desk')),
         putState: value => run('state', 'readwrite', s => s.put(value, 'desk')),
+        getFolders: () => run('state', 'readonly', s => s.get('folders')),                      // SFM-485
+        putFolders: value => run('state', 'readwrite', s => s.put(value, 'folders')),
     };
 })();
 
@@ -146,7 +155,7 @@ function forgetFileIfUnused(id) {
 
 async function addFiles(list, replaceId = null, handles = []) {
     const accepted = [], refused = [];
-    const handleOf = f => handles.find(h => h && h.name === f.name) || null;
+    const handleOf = f => f.fsHandle || handles.find(h => h && h.name === f.name) || null;
     for (const f of list) {
         const kind = kindOf(f);
         if (kind) accepted.push([f, kind]); else refused.push(f.name);
@@ -165,7 +174,7 @@ async function addFiles(list, replaceId = null, handles = []) {
     for (const [f, kind] of accepted) {
         added.push({id: desk.nextId++, fileId: await keepFile(f, handleOf(f)), name: f.name, kind, x: 0, y: 0, w: 0.5, h: 0.6,
                     zoom: 0, locked: false, onTop: false, z: desk.z++, view: f.view || null, max: null, dirty: false,
-                    libId: f.libId || null});
+                    libId: f.libId || null, srcId: f.srcId || null});
     }
     place(added);
     desk.windows.push(...added);
@@ -200,6 +209,7 @@ async function replaceDocument(w, file, kind, handle = null) {
     w.view = null;
     w.dirty = false;
     w.libId = file.libId || null;                 // from the Library: its notes go into the Library's file (SFM-271)
+    w.srcId = file.srcId || null;                 // from a folder of this PC (SFM-485)
     Object.assign(rt, {notes: [], noteTool: null, activeNote: null});
     labelWindow(w);
     forgetFileIfUnused(old);
@@ -222,7 +232,7 @@ function mount(w) {
     el.innerHTML = `<div class="dd-head"><span class="dd-kind"></span><span class="dd-name"></span><button type="button" class="dd-pageno" hidden title="Go to a page: click, type the number, Enter"></button><span class="dd-info"></span>
         <span class="dd-tools">
         <button type="button" data-act="back" hidden>←</button>
-        <button type="button" data-act="lib" title="Show a document of the Library in this window instead">📚</button>
+        <button type="button" data-act="lib" title="Show a document of ${SRC} in this window instead">${FOLDERS ? '📁' : '📚'}</button>
         <button type="button" data-act="app" title="Show a tool in this window instead: Text from screenshot, Manual FTA">🧰</button>
         <button type="button" data-act="save" title="Save the changes into the file (Ctrl+S)">💾</button>
         <button type="button" data-act="reveal" title="Show the file in Windows Explorer (its folder opens with the file selected)">📂</button>
@@ -848,7 +858,7 @@ function fillLayouts(selected = '') {
 
 // A layout keeps the windows as they were (SFM-317): place, size, lock, on top, minimized, zoom, view, Markup -- and the
 // document itself (its stored copy stays in the browser while a layout uses it), so applying it opens them again.
-const LAYOUT_KEYS = ['fileId', 'name', 'kind', 'app', 'libId', 'x', 'y', 'w', 'h', 'zoom', 'view', 'markup', 'notesOpen'];
+const LAYOUT_KEYS = ['fileId', 'name', 'kind', 'app', 'libId', 'srcId', 'x', 'y', 'w', 'h', 'zoom', 'view', 'markup', 'notesOpen'];
 const layoutFiles = () => new Set(Object.values(desk.layouts).flat().map(e => e && e.fileId).filter(Boolean));
 
 function saveLayout() {
@@ -1192,7 +1202,7 @@ function setApp(w, id) {
     const rt = live.get(w.id);
     VIEWERS[w.kind].close(rt);
     const old = w.fileId;
-    Object.assign(w, {kind: 'app', app: id, name: APPS[id].name, fileId: null, libId: null, view: null, dirty: false, zoom: 1,
+    Object.assign(w, {kind: 'app', app: id, name: APPS[id].name, fileId: null, libId: null, srcId: null, view: null, dirty: false, zoom: 1,
                       notesOpen: false});
     Object.assign(rt, {notes: [], noteTool: null, activeNote: null});
     labelWindow(w);
@@ -2085,7 +2095,7 @@ function refDocLink(w, ref, docs) {
     let found = docs.filter(c => c.key === ref.doc.key);
     if (ref.doc.year && found.some(c => c.year === ref.doc.year)) found = found.filter(c => c.year === ref.doc.year);
     found.sort((a, b) => (b.year || '').localeCompare(a.year || ''));
-    const own = w.libId ? found.find(c => c.doc.id === w.libId) : (docOf(w.name) || {}).key === ref.doc.key ? {self: true} : null;
+    const own = docKey(w) ? found.find(c => c.doc.id === docKey(w)) : (docOf(w.name) || {}).key === ref.doc.key ? {self: true} : null;
     if (own) {
         if (!ref.ref) return null;
         ref.self = true;
@@ -2093,17 +2103,17 @@ function refDocLink(w, ref, docs) {
     }
     if (!found.length) return null;
     ref.lib = found[0].doc;
-    const there = desk.windows.some(o => o.libId === ref.lib.id);
-    return {title: `${there ? 'Go to' : 'Open from the Library:'} ${ref.lib.title || ref.lib.name}${ref.ref ? ', ' + refLabel(ref.ref) : ''}`};
+    const there = desk.windows.some(o => docKey(o) === ref.lib.id);
+    return {title: `${there ? 'Go to' : `Open from ${SRC}:`} ${ref.lib.title || ref.lib.name}${ref.ref ? ', ' + refLabel(ref.ref) : ''}`};
 }
 
 async function followTextRef(w, rt, ref) {
     if (ref.kind === 'internal' || ref.self) { await goToRef(w, rt, {...ref.ref, bare: !!ref.bare}); return; }
     if (ref.kind !== 'doc' || !ref.lib) return;
-    let other = [...desk.windows].sort((a, b) => b.z - a.z).find(o => o.kind === 'pdf' && o.libId === ref.lib.id);
+    let other = [...desk.windows].sort((a, b) => b.z - a.z).find(o => o.kind === 'pdf' && docKey(o) === ref.lib.id);
     if (!other) {
         await loadFromLibrary([ref.lib]);
-        other = [...desk.windows].sort((a, b) => b.z - a.z).find(o => o.kind === 'pdf' && o.libId === ref.lib.id);
+        other = [...desk.windows].sort((a, b) => b.z - a.z).find(o => o.kind === 'pdf' && docKey(o) === ref.lib.id);
         if (!other) return;
     }
     activate(other);
@@ -3368,20 +3378,17 @@ async function followLink(w, rt, key) {
     const other = desk.windows.find(o => o !== w && o.kind === 'pdf' && o.name.toLowerCase() === name.toLowerCase());
     if (other) { showPdfPage(other, t.page || 1); status(`${other.name}${t.page ? ', page ' + t.page : ''}.`); return; }
     if ($('dd-lib') && await openLinkFromLibrary(w, t)) return;
-    status(`“${name}” is not on the desk${$('dd-lib') ? ' and not in the Library' : ''} -- open it (${LOCAL_FILES ? 'Add files…' : ''}`
-        + `${LOCAL_FILES && $('dd-lib') ? ' or ' : ''}${$('dd-lib') ? 'From Library…' : ''}) and click the link again.`, true);
+    status(`“${name}” is not on the desk${$('dd-lib') ? ` and not in ${SRC}` : ''} -- open it (${LOCAL_FILES ? 'Add files…' : ''}`
+        + `${LOCAL_FILES && $('dd-lib') ? ' or ' : ''}${$('dd-lib') ? FROM_SRC : ''}) and click the link again.`, true);
 }
 
-// The linked PDF from the Library as a new window at the page: for a link in a Library document by its path from that
-// document's folder, otherwise the one Library PDF of that file name. False when the Library has none.
+// The linked PDF from the Library (or the folders of this PC, SFM-485) as a new window at the page: for a link in a
+// Library document by its path from that document's folder, otherwise the one Library PDF of that file name. False
+// when the Library has none.
 async function openLinkFromLibrary(w, t) {
     let docs;
-    try {
-        const r = await fetch('/api/library', {cache: 'no-store'});
-        if (!r.ok) return false;
-        docs = ((await r.json()).documents || []).filter(d => d.name && !d.missing && !d.bib_only && /\.pdf$/i.test(d.name));
-    } catch { return false; }
-    const src = w.libId && docs.find(d => d.id === w.libId);
+    try { docs = (await readLibrary()).filter(d => d.kind === 'pdf'); } catch { return false; }
+    const src = docKey(w) && docs.find(d => d.id === docKey(w));
     // by the path inside the source's library folder (SFM-304: several folders -- same folder only)
     const dir = src ? src.path.replace(/[^/]*$/, '') : '';
     const want = src ? resolvePath(dir, t.file).toLowerCase() : null;
@@ -3389,19 +3396,15 @@ async function openLinkFromLibrary(w, t) {
     const doc = (want && docs.find(d => (d.root || '') === (src.root || '') && d.path.toLowerCase() === want))
         || (named.length === 1 ? named[0] : null);
     if (!doc) return false;
-    status(`Opening ${doc.name} from the Library…`);
+    status(`Opening ${doc.name} from ${SRC}…`);
     try {
-        const r = await fetch(`/library/file/${encodeURIComponent(doc.id)}`, {cache: 'no-store'});
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const blob = await r.blob();
-        const file = new File([blob], doc.name, {type: blob.type});
-        file.libId = doc.id;
+        const file = await libFile(doc);
         file.view = {page: t.page || 1, frac: 0, left: 0};
         await addFiles([file]);
-        status(`${doc.name}${t.page ? ', page ' + t.page : ''} -- from the Library.`);
+        status(`${doc.name}${t.page ? ', page ' + t.page : ''} -- from ${SRC}.`);
         return true;
     } catch (e) {
-        status(`${doc.name} not loaded from the Library: ${e.message}.`, true);
+        status(`${doc.name} not loaded from ${SRC}: ${e.message}.`, true);
         return true;
     }
 }
@@ -4166,7 +4169,7 @@ async function openLibrary(w = null) {
     lib.chosen.clear();
     lib.replace = w ? w.id : null;
     if ($('dd-lib-path-row')) $('dd-lib-path-row').hidden = !!w;        // SFM-483: not while replacing a window
-    $('dd-lib-title').textContent = w ? `Replace “${w.name}” with a Library document` : 'Documents from the Library';
+    $('dd-lib-title').textContent = w ? `Replace “${w.name}” with a document of ${SRC}` : `Documents from ${SRC}`;
     $('dd-lib-q').value = '';
     libNote('');
     dlg.showModal();
@@ -4175,13 +4178,14 @@ async function openLibrary(w = null) {
         [lib.docs] = await Promise.all([readLibrary(), loadVersions()]);
     } catch (e) {
         lib.docs = [];
-        libNote(`Library not read: ${e.message}.`, true);
+        libNote(`${FOLDERS ? 'Folders' : 'Library'} not read: ${e.message}.`, true);
     }
     renderLibrary();
 }
 
 // The documents the desk can show (PDF, Word, Excel, CSV, images), sorted by title inside a folder
 async function readLibrary() {
+    if (FOLDERS) return folderDocs();                  // the standalone Desk: the folders of this PC (SFM-485)
     const r = await fetch('/api/library', {cache: 'no-store'});
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const data = await r.json();
@@ -4244,7 +4248,7 @@ function setVersion(id, render = true) {
 const pvNote = () => pv.sel ? ` -- ${pv.byId.get(pv.sel).path.join(' › ')}` : '';
 const noMatch = docs => docs && docs.length
     ? (pv.sel ? 'No document of this version matches.' : 'No document matches.')
-    : 'No PDF, Word, Excel, CSV or image in the Library.';
+    : FOLDERS ? (dirs.roots.length ? '' : NO_FOLDER) : 'No PDF, Word, Excel, CSV or image in the Library.';
 
 pvSelects().forEach(sel => sel.addEventListener('change', () => setVersion(sel.value)));
 
@@ -4258,6 +4262,7 @@ function foldOpen(fold, key) { return fold.open !== fold.flip.has(key); }
 // the list's clicks on folder headings (the browser opens / closes the folder after the click) and its two buttons
 function foldControls(fold, list, searching, expandBtn, collapseBtn) {
     list.addEventListener('click', e => {
+        if (e.target.closest('button')) return;           // a folder's × (SFM-485) is not a fold
         const s = e.target.closest('summary');
         if (!s || !s.parentElement.dataset.key || searching()) return;
         const key = s.parentElement.dataset.key;
@@ -4281,7 +4286,8 @@ function libTree(shown, item, fold = null) {
         const parts = (d.path || '').split('/').slice(0, -1);
         for (const [i, part] of [sourceOf(d), ...parts].entries()) {
             if (!part) continue;
-            if (!node.folders.has(part)) node.folders.set(part, {folders: new Map(), docs: [], n: 0, root: i === 0 ? d.root : ''});
+            if (!node.folders.has(part)) node.folders.set(part, {folders: new Map(), docs: [], n: 0, root: i === 0 ? d.root : '',
+                                                                 rootId: i === 0 && d.rootId != null ? d.rootId : null});
             node = node.folders.get(part);
             node.n += 1;
         }
@@ -4289,7 +4295,7 @@ function libTree(shown, item, fold = null) {
     }
     const tree = (node, depth, pre) => [...node.folders.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, {numeric: true}))
         .map(([name, sub]) => { const key = pre + name; return `<details${!fold || foldOpen(fold, key) ? ' open' : ''} data-key="${esc(key)}" class="dd-lib-folder${depth ? '' : ' dd-lib-source'}">
-            <summary${depth ? '' : ` title="Library folder ${esc((sub.root || '').replace(/\//g, '\\'))}"`}>${depth ? '' : '📁 '}${esc(name)} <span class="dd-lib-n">${sub.n}</span></summary>
+            <summary${depth ? '' : ` title="${FOLDERS ? 'Folder of this PC' : 'Library folder'} ${esc((sub.root || '').replace(/\//g, '\\'))}"`}>${depth ? '' : '📁 '}${esc(name)} <span class="dd-lib-n">${sub.n}</span>${sub.rootId != null ? rootX(sub.rootId) : ''}</summary>
             ${tree(sub, depth + 1, key + '/')}</details>`; }).join('')
         + node.docs.map(item).join('');
     return tree(top, 0, '');
@@ -4314,12 +4320,12 @@ function renderLibrary() {
                title="${esc(sourceOf(d))}: ${esc(d.path || d.name)}${d.modified ? ` -- changed ${esc(d.modified)}` : ''}">
             <input type="checkbox" value="${esc(d.id)}"${lib.chosen.has(d.id) ? ' checked' : ''}>
             <span class="dd-kind">${KIND_LABEL[d.kind]}</span>
-            <span class="dd-lib-id">${esc(d.id)}</span>
+            ${libIdSpan(d)}
             <span class="dd-lib-title">${esc(d.title || d.name)}${(d.aliases || []).map(a => `<span class="dd-lib-alias">[${esc(a)}]</span>`).join('')}</span>
             ${d.modified ? `<span class="dd-lib-date" title="Changed ${esc(d.modified)}">${esc(d.modified.slice(0, 10))}</span>` : ''}
         </label>`;
-    $('dd-lib-list').innerHTML = shown.length ? libTree(shown, item, libSearching() ? null : lib.fold)
-        : `<div class="dd-msg">${noMatch(lib.docs)}</div>`;
+    $('dd-lib-list').innerHTML = folderRows() + (shown.length ? libTree(shown, item, libSearching() ? null : lib.fold)
+        : noMatch(lib.docs) ? `<div class="dd-msg">${noMatch(lib.docs)}</div>` : '');
     lib.shown = shown.length;
     libFooter();
 }
@@ -4338,25 +4344,34 @@ async function addFromLibrary(ids) {
     await loadFromLibrary(ids.map(id => lib.docs.find(d => d.id === id)).filter(Boolean), replaceId);
 }
 
+// A Library document fetched from the app -- or a folder's document read here (SFM-485) -- as a file for addFiles()
+async function libFile(d) {
+    if (d.handle || d.file) {                         // a folder of this PC: its handle goes along, so Save writes into it
+        const file = d.file || await d.handle.getFile();
+        file.srcId = d.id;
+        file.fsHandle = d.handle || null;
+        return file;
+    }
+    const r = await fetch(`/library/file/${encodeURIComponent(d.id)}`, {cache: 'no-store'});
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const blob = await r.blob();
+    const file = new File([blob], d.name, {type: blob.type});
+    file.libId = d.id;                                // notes on it are written into the Library's file (SFM-271)
+    return file;
+}
+
 // Library documents fetched from the app and added like dropped files (replaceId: into that window)
 async function loadFromLibrary(picked, replaceId = null) {
     if (!picked.length) return;
-    status(`Loading ${picked.length === 1 ? picked[0].name : picked.length + ' documents'} from the Library…`);
+    status(`Loading ${picked.length === 1 ? picked[0].name : picked.length + ' documents'} from ${SRC}…`);
     const got = [], failed = [];
     for (const d of picked) {
-        try {
-            const r = await fetch(`/library/file/${encodeURIComponent(d.id)}`, {cache: 'no-store'});
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            const blob = await r.blob();
-            const file = new File([blob], d.name, {type: blob.type});
-            file.libId = d.id;                        // notes on it are written into the Library's file (SFM-271)
-            got.push(file);
-        } catch (e) { failed.push(`${d.name} (${e.message})`); }
+        try { got.push(await libFile(d)); } catch (e) { failed.push(`${d.name} (${e.message})`); }
     }
     const done = got.length ? await addFiles(got, replaceId) : true;
-    if (failed.length) status(`Not loaded from the Library: ${failed.join(', ')}.`, true);
+    if (failed.length) status(`Not loaded from ${SRC}: ${failed.join(', ')}.`, true);
     else if (!done) status('');
-    else status(`${got.length === 1 ? got[0].name : got.length + ' documents'} from the Library.`);
+    else status(`${got.length === 1 ? got[0].name : got.length + ' documents'} from ${SRC}.`);
 }
 
 if ($('dd-lib')) {
@@ -4425,7 +4440,7 @@ async function loadSide() {
         [side.docs] = await Promise.all([readLibrary(), loadVersions()]);
     } catch (e) {
         side.docs = [];
-        sideNote(`Library not read: ${e.message}.`, true);
+        sideNote(`${FOLDERS ? 'Folders' : 'Library'} not read: ${e.message}.`, true);
     }
     renderSide();
 }
@@ -4441,11 +4456,11 @@ function renderSide() {
         <div class="dd-lib-item" draggable="true" data-id="${esc(d.id)}" data-kind="${d.kind}"
              title="${esc(d.title || d.name)}&#10;${esc(sourceOf(d))}: ${esc(d.path || d.name)}${d.modified ? ` -- changed ${esc(d.modified)}` : ''}&#10;Click: open -- drag onto a window: replace its document">
             <span class="dd-kind">${KIND_LABEL[d.kind]}</span>
-            <span class="dd-lib-id">${esc(d.id)}</span>
+            ${libIdSpan(d)}
             <span class="dd-lib-title">${esc(d.title || d.name)}${(d.aliases || []).map(a => `<span class="dd-lib-alias">[${esc(a)}]</span>`).join('')}</span>
         </div>`;
-    $('dd-side-list').innerHTML = shown.length ? libTree(shown, item, sideSearching() ? null : side.fold)
-        : `<div class="dd-msg">${noMatch(side.docs)}</div>`;
+    $('dd-side-list').innerHTML = folderRows() + (shown.length ? libTree(shown, item, sideSearching() ? null : side.fold)
+        : noMatch(side.docs) ? `<div class="dd-msg">${noMatch(side.docs)}</div>` : '');
     markSideOpen();
     if (!$('dd-side-note').classList.contains('warn'))
         sideNote(side.docs && side.docs.length ? `${shown.length} of ${side.docs.length} documents${pvNote()}` : '');
@@ -4454,7 +4469,7 @@ function renderSide() {
 // documents with a window on the desk are marked (blue edge); called whenever windows come or go
 function markSideOpen() {
     if (!$('dd-side')) return;
-    const open = new Set(desk.windows.map(w => w.libId).filter(Boolean));
+    const open = new Set(desk.windows.map(docKey).filter(Boolean));
     $('dd-side-list').querySelectorAll('.dd-lib-item').forEach(el => el.classList.toggle('open', open.has(el.dataset.id)));
 }
 
@@ -4468,7 +4483,7 @@ function openFromSide(ids, replaceId = null) {
 if ($('dd-side')) {
     $('dd-side-toggle').addEventListener('click', () => setSide($('dd-side').hidden));
     $('dd-side-close').addEventListener('click', () => setSide(false));
-    $('dd-side-reload').addEventListener('click', loadSide);
+    $('dd-side-reload').addEventListener('click', () => { if (FOLDERS) rereadFolders(); else loadSide(); });
     foldControls(side.fold, $('dd-side-list'), sideSearching, $('dd-side-expand'), $('dd-side-collapse'));  // SFM-398
     $('dd-side-q').addEventListener('input', renderSide);
     searchSwitches('dd-side-q', renderSide);                             // SFM-399
@@ -4482,7 +4497,7 @@ if ($('dd-side')) {
     $('dd-side-list').addEventListener('click', e => {
         const item = e.target.closest('.dd-lib-item');
         if (!item) return;
-        const w = !(e.ctrlKey || e.metaKey) && [...desk.windows].sort((a, b) => b.z - a.z).find(o => o.libId === item.dataset.id);
+        const w = !(e.ctrlKey || e.metaKey) && [...desk.windows].sort((a, b) => b.z - a.z).find(o => docKey(o) === item.dataset.id);
         if (!w) { openFromSide([item.dataset.id]); return; }
         if (w.min) restore(w); else activate(w);
         status(`“${w.name}” is on the desk already -- Ctrl+click opens it once more.`);
@@ -4571,7 +4586,7 @@ async function openPaths(paths) {
 
 // Ctrl+V of a copied path anywhere on the desk (not in a field, not into a sheet)
 document.addEventListener('paste', e => {
-    if (!$('dd-lib') || sheetTarget()) return;
+    if (!$('dd-lib') || FOLDERS || sheetTarget()) return;      // the standalone has no app to ask
     const t = e.target;
     if (t && t.closest && t.closest('input, textarea, select, dialog, [contenteditable]:not([contenteditable="false"])')) return;
     const paths = pathLines(e.clipboardData && e.clipboardData.getData('text/plain'));
@@ -4631,8 +4646,167 @@ function takeDesk(ids) {
     });
 }
 
+// ---------------------------------------------------------------- folders of this PC (SFM-485)
+// The standalone Desk has no Library: the user adds folders of this PC instead, and their PDFs, Word, Excel, CSV files
+// and images make the same list beside the desk and the same dialog (folder tree, search, click / drag / tick to open).
+// Edge / Chrome: the browser's folder picker; the folders' handles are kept in this browser (IndexedDB), so the list
+// comes back after a reload -- the browser may then ask once more whether the page may read a folder ("Allow access
+// again"). Other browsers: a folder chosen for this visit only. Read in this browser, nothing is uploaded; a document
+// opened from a folder keeps its file's handle, so Save writes an edited sheet back into that file. A folder is read
+// once per visit (⟳ reads them again); hidden entries (.name) and Office lock files (~$name) are skipped.
+const dirs = {roots: [], loaded: false, nextId: 1};
+const MAX_ENTRIES = 20000;                     // entries read per folder at most (a whole drive picked by mistake)
+const PICKER = typeof window.showDirectoryPicker === 'function';
+const NO_FOLDER = 'No folder yet -- <button type="button" class="secondary" data-add-folder="1">＋ Add folder…</button>'
+    + '<br>Its PDFs, Word, Excel, CSV files and images are listed here, subfolders included. Read in this browser, '
+    + 'nothing is uploaded.';
+
+async function loadRoots() {
+    if (dirs.loaded) return;
+    dirs.loaded = true;
+    try { dirs.roots = ((await db.getFolders()) || []).filter(r => r && r.handle && r.name); } catch (e) { dirs.roots = []; }
+    dirs.nextId = Math.max(0, ...dirs.roots.map(r => +r.id || 0)) + 1;
+}
+
+// only the handles are kept (a folder of the upload field is for this visit)
+const saveRoots = () => db.putFolders(dirs.roots.filter(r => r.handle).map(({id, name, handle}) => ({id, name, handle})))
+    .catch(storageFailed);
+
+async function folderDocs() {
+    await loadRoots();
+    const docs = [];
+    for (const r of dirs.roots) {
+        r.scan = r.scan || scanRoot(r);            // one reading per folder, also when the list and the dialog ask at once
+        docs.push(...await r.scan);
+    }
+    return docs.sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
+}
+
+// r.docs and r.state are set when the reading is done
+async function scanRoot(r) {
+    const docs = [];
+    let state = 'ok', cut = false;
+    const add = (path, src) => {
+        const name = path.split('/').pop(), kind = kindOf({name, type: ''});
+        if (kind && !/^(\.|~\$)/.test(name))
+            docs.push({id: `${r.id}:${path}`, label: '', name, title: name, path, root: r.name, root_label: r.name,
+                         rootId: r.id, kind, ...src});
+    };
+    if (r.files) {                                 // the upload field: the files of this visit
+        for (const f of r.files) add(f.webkitRelativePath.split('/').slice(1).join('/') || f.name, {file: f});
+    } else try {
+        if ((await r.handle.queryPermission({mode: 'read'})) !== 'granted') state = 'ask';
+        else {
+            let seen = 0;
+            const walk = async (dir, pre) => {
+                for await (const [name, h] of dir.entries()) {
+                    if (++seen > MAX_ENTRIES) { cut = true; return; }
+                    if (name.startsWith('.')) continue;
+                    if (h.kind === 'directory') await walk(h, pre + name + '/');
+                    else add(pre + name, {handle: h});
+                    if (cut) return;
+                }
+            };
+            await walk(r.handle, '');
+        }
+    } catch (e) {
+        state = 'gone';
+        docs.length = 0;
+    }
+    Object.assign(r, {docs, state, cut});
+    return docs;
+}
+
+// the folders that show no document: they need access again, are gone, are empty -- or were read only in part
+function folderRows() {
+    if (!FOLDERS) return '';
+    return dirs.roots.filter(r => r.docs && (r.state !== 'ok' || !r.docs.length || r.cut)).map(r =>
+        `<div class="dd-root-row${r.state === 'ok' ? '' : ' warn'}" data-root-row="${r.id}">📁 <b>${esc(r.name)}</b> `
+        + (r.state === 'ask' ? `<button type="button" class="secondary" data-grant="${r.id}" title="The browser asks whether this page may read the folder again">Allow access again</button>`
+           : r.state === 'gone' ? '<span>not found -- moved, renamed or deleted?</span>'
+           : r.cut ? `<span>only the first ${MAX_ENTRIES} entries read</span>` : '<span>no PDF, Word, Excel, CSV or image</span>')
+        + rootX(r.id) + '</div>').join('');
+}
+
+const rootX = id => `<button type="button" class="secondary dd-root-x" data-root="${id}" title="Remove this folder from the list -- the folder and its files are not touched">×</button>`;
+const libIdSpan = d => (d.label ?? d.id) ? `<span class="dd-lib-id">${esc(d.label ?? d.id)}</span>` : '';
+
+async function addFolder() {
+    await loadRoots();
+    if (!PICKER) { $('dd-folder-input').click(); return; }
+    let handle;
+    try { handle = await window.showDirectoryPicker({id: 'document-desk', mode: 'read'}); }
+    catch (e) { if (e.name !== 'AbortError') status(`No folder added: ${e.message}`, true); return; }
+    for (const r of dirs.roots)
+        if (r.handle && await r.handle.isSameEntry(handle).catch(() => false)) { status(`“${r.name}” is in the list already.`); return; }
+    await addRoot({handle}, handle.name);
+}
+
+async function addRoot(src, base) {
+    let name = base, n = 2;
+    while (dirs.roots.some(r => r.name === name)) name = `${base} (${n++})`;
+    const r = {id: dirs.nextId++, name, ...src};
+    dirs.roots.push(r);
+    saveRoots();
+    status(`Reading “${name}”…`);
+    await foldersChanged(true);
+    status(`“${name}”: ${r.docs.length} document${r.docs.length === 1 ? '' : 's'}${r.cut ? ` (only the first ${MAX_ENTRIES} entries read)` : ''}.`);
+}
+
+async function removeRoot(id) {
+    const r = dirs.roots.find(o => o.id === id);
+    if (!r || !confirm(`Remove “${r.name}” from the list?\n\nThe folder and its files are not touched; windows already on the desk stay.`)) return;
+    dirs.roots = dirs.roots.filter(o => o !== r);
+    saveRoots();
+    await foldersChanged();
+}
+
+async function grantRoot(id) {
+    const r = dirs.roots.find(o => o.id === id);
+    if (!r || !r.handle) return;
+    try {
+        if ((await r.handle.requestPermission({mode: 'read'})) !== 'granted') { status(`Not allowed to read “${r.name}”.`, true); return; }
+    } catch (e) { status(`“${r.name}”: ${e.message}`, true); return; }
+    r.scan = r.docs = null;
+    await foldersChanged();
+}
+
+function rereadFolders() {
+    dirs.roots.forEach(r => { r.scan = r.docs = null; });
+    return foldersChanged();
+}
+
+// show: the list beside the desk opens (a folder was just added)
+async function foldersChanged(show = false) {
+    refDocsCache = null;
+    side.docs = null;
+    if (show && $('dd-side').hidden) setSide(true);     // reads the list
+    else if (!$('dd-side').hidden) loadSide();
+    await folderDocs();                                // the same reading as the list's (one per folder)
+    if ($('dd-lib').open) { lib.docs = await readLibrary(); renderLibrary(); }
+}
+
+if (FOLDERS) {
+    for (const list of [$('dd-side-list'), $('dd-lib-list')]) list.addEventListener('click', e => {
+        const b = e.target.closest('button[data-root], button[data-grant], button[data-add-folder]');
+        if (!b) return;
+        e.preventDefault();                       // inside a folder's heading: no fold
+        e.stopPropagation();
+        if (b.dataset.root) removeRoot(+b.dataset.root);
+        else if (b.dataset.grant) grantRoot(+b.dataset.grant);
+        else addFolder();
+    });
+    $('dd-folder-add').addEventListener('click', addFolder);
+    $('dd-lib-folder-add').addEventListener('click', addFolder);
+    $('dd-folder-input').addEventListener('change', e => {      // browsers without the folder picker
+        const list = Array.from(e.target.files || []);
+        e.target.value = '';
+        if (list.length) addRoot({files: list}, (list[0].webkitRelativePath || '').split('/')[0] || 'Folder');
+    });
+}
+
 async function init() {
-    const asked = $('dd-lib') ? (new URLSearchParams(location.search).get('lib') || '').split(',')
+    const asked = $('dd-lib') && !FOLDERS ? (new URLSearchParams(location.search).get('lib') || '').split(',')
         .filter(id => /^[A-Za-z0-9_.-]{1,40}$/.test(id)) : [];
     if (asked.length) {
         history.replaceState(null, '', location.pathname);
@@ -4663,7 +4837,9 @@ async function restoreDesk() {
     if ($('dd-side')) {
         if (desk.sideW) setSideWidth(desk.sideW);
         if (typeof desk.side === 'boolean') setSide(desk.side, false);     // the user's own choice
-        else loadSide().then(() => { if (typeof desk.side !== 'boolean') setSide(side.docs.length > 0, false); });
+        else loadSide().then(() => {
+            if (typeof desk.side !== 'boolean') setSide((FOLDERS ? dirs.roots.length : side.docs.length) > 0, false);
+        });
     }
     fillLayouts();
     markArrange();

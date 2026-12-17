@@ -41,7 +41,9 @@
     <input type="file" id="dd-file" multiple hidden
            accept=".pdf,.docx,.docm,.dotx,.dotm,.xlsx,.xlsm,.xltx,.xltm,.csv,.tsv,.png,.jpg,.jpeg,.gif,.webp,.bmp,.svg">
     <button type="button" id="dd-add" title="Or drop files anywhere on the page">Add files…</button>
-    
+    <button type="button" class="secondary" id="dd-side-toggle" title="Show / hide the documents of your folders on the left (add a folder with ＋ there): click one to open it, drag it onto a window to replace that window's document">📁 Folders</button>
+    <button type="button" class="secondary" id="dd-lib-open" title="Choose documents of your folders (PDFs, Word, Excel, CSV, images)">From folders…</button>
+    <input type="file" id="dd-folder-input" webkitdirectory multiple hidden>
     
     
     
@@ -73,11 +75,26 @@
 </div>
 <div class="dd-tray" id="dd-tray" hidden aria-label="Minimized windows"></div>
 <div class="dd-work">
+<aside class="dd-side" id="dd-side" hidden aria-label="Documents of your folders">
+    <div class="dd-side-head">
+        <b>Folders</b>
+        <button type="button" class="secondary dd-side-btn" id="dd-folder-add" title="Add a folder of this PC: its PDFs, Word, Excel, CSV files and images are listed here, subfolders included (read in this browser, nothing is uploaded)">＋</button>
+        <button type="button" class="secondary dd-side-btn" id="dd-side-expand" title="Open every folder">⊞</button>
+        <button type="button" class="secondary dd-side-btn" id="dd-side-collapse" title="Close every folder (a search opens the folders with a hit)">⊟</button>
+        <button type="button" class="secondary dd-side-btn" id="dd-side-reload" title="Read the folders again">⟳</button>
+        <button type="button" class="secondary dd-side-btn" id="dd-side-close" title="Hide the list (📁 Folders shows it again)">×</button>
+    </div>
+    
+    <div class="srch-row"><input type="search" id="dd-side-q" placeholder="Search… (* and ? work)" autocomplete="off" spellcheck="false"><button type="button" class="secondary srch-opt on" id="dd-side-q-case" title="Capital letters must match (on) -- click: any case">Aa</button><button type="button" class="secondary srch-opt srch-word on" id="dd-side-q-word" title="Whole words only (on) -- click: also parts of words">ab</button></div>
+    <div class="dd-lib-list dd-side-list" id="dd-side-list"><div class="dd-msg">Loading…</div></div>
+    <div class="dd-side-note" id="dd-side-note"></div>
+</aside>
+<div class="dd-side-grip" id="dd-side-grip" hidden title="Drag: width of the list"></div>
 
-<div class="dd-stage" id="dd-stage" data-local-files="1">
+<div class="dd-stage" id="dd-stage" data-local-files="1" data-folders="1">
     <div class="dd-empty" id="dd-empty"><div>
         <b>Drop PDFs and Excel files here</b><br>
-        or <i>Add files…</i> -- also CSV and images.
+        or <i>Add files…</i> -- also CSV and images, or open them from your folders (<i>📁 Folders</i>).
         
          Shown in this browser; nothing is uploaded.<br>
         Drag a window by its title bar (Ctrl + drag onto another window swaps the two), resize it at its edges;
@@ -86,6 +103,25 @@
     <div class="dd-drop" id="dd-drop" hidden></div>
 </div>
 </div>
+
+<dialog class="dd-lib" id="dd-lib">
+    <form method="dialog" class="dd-lib-form">
+        <div class="dd-lib-head">
+            <b id="dd-lib-title">Documents from your folders</b>
+            
+            <input type="search" id="dd-lib-q" placeholder="Search title, file, folder… (* and ? work)" autocomplete="off"><button type="button" class="secondary srch-opt on" id="dd-lib-q-case" title="Capital letters must match (on) -- click: any case">Aa</button><button type="button" class="secondary srch-opt srch-word on" id="dd-lib-q-word" title="Whole words only (on) -- click: also parts of words">ab</button>
+            <button type="button" class="secondary dd-side-btn" id="dd-lib-expand" title="Open every folder">⊞</button>
+            <button type="button" class="secondary dd-side-btn" id="dd-lib-collapse" title="Close every folder (a search opens the folders with a hit)">⊟</button>
+        </div>
+        <div class="dd-lib-list" id="dd-lib-list"><div class="dd-msg">Loading…</div></div>
+        <div class="dd-lib-foot">
+            <span class="dd-lib-note" id="dd-lib-note"></span>
+            <button type="button" class="secondary" id="dd-lib-folder-add" title="Add a folder of this PC to the list">＋ Add folder…</button>
+            <button type="button" class="secondary" id="dd-lib-cancel">Cancel</button>
+            <button type="button" id="dd-lib-add" disabled>Open</button>
+        </div>
+    </form>
+</dialog>
 
 <script>
 // SFM-453: when the desk's program does not start (e.g. the browser still holds a file of the previous version, so an

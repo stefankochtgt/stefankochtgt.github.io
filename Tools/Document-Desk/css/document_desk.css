@@ -311,6 +311,15 @@ body.dd-side-resizing iframe { pointer-events: none; }
 .dd-lib-folder > summary { cursor: pointer; font-weight: 600; font-size: 12px; padding: 3px 12px 3px 6px; white-space: nowrap; }
 .dd-lib-source > summary { background: #f3f6fb; border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 1; }
 .dd-lib-n { font-weight: 400; color: var(--muted); font-size: 11px; }
+/* folders of this PC in the standalone Desk (SFM-485): × removes one from the list; a row for one without documents */
+.dd-root-x { float: right; padding: 0 6px; margin: -1px -6px 0 6px; font-size: 12px; line-height: 16px; font-weight: 400; }
+.dd-root-row { display: flex; align-items: center; gap: 6px; padding: 5px 8px 5px 6px; font-size: 12px; background: #f3f6fb;
+    border-bottom: 1px solid var(--border); }
+.dd-root-row > span { flex: 1; min-width: 0; color: var(--muted); }
+.dd-root-row.warn > span { color: #b45309; }
+.dd-root-row > button:not(.dd-root-x) { padding: 1px 8px; font-size: 12px; }
+.dd-root-row > .dd-root-x { float: none; margin: 0 0 0 auto; }
+.dd-msg button { padding: 1px 8px; font-size: 12px; }
 .dd-lib-alias { color: var(--muted); font-size: 11px; margin-left: 4px; }
 .dd-lib-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
 .dd-lib-id { flex: none; font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--accent); }
