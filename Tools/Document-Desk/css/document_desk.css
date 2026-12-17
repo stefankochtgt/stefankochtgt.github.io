@@ -320,6 +320,7 @@ body.dd-side-resizing iframe { pointer-events: none; }
 .dd-root-row > button:not(.dd-root-x) { padding: 1px 8px; font-size: 12px; }
 .dd-root-row > .dd-root-x { float: none; margin: 0 0 0 auto; }
 .dd-msg button { padding: 1px 8px; font-size: 12px; }
+.dd-side.dd-side-drop { outline: 2px dashed #2563eb; outline-offset: -4px; background: #eff6ff; }
 .dd-lib-alias { color: var(--muted); font-size: 11px; margin-left: 4px; }
 .dd-lib-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
 .dd-lib-id { flex: none; font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--accent); }

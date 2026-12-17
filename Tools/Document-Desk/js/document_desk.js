@@ -4658,8 +4658,11 @@ const dirs = {roots: [], loaded: false, nextId: 1};
 const MAX_ENTRIES = 20000;                     // entries read per folder at most (a whole drive picked by mistake)
 const PICKER = typeof window.showDirectoryPicker === 'function';
 const NO_FOLDER = 'No folder yet -- <button type="button" class="secondary" data-add-folder="1">＋ Add folder…</button>'
-    + '<br>Its PDFs, Word, Excel, CSV files and images are listed here, subfolders included. Read in this browser, '
-    + 'nothing is uploaded.';
+    + ' or drag a folder from Explorer onto this list.<br>Its PDFs, Word, Excel, CSV files and images are listed here, '
+    + 'subfolders included. Read in this browser, nothing is uploaded.';
+// A picker that comes back "cancelled" sooner than this was not shown: a policy of this PC blocks it (customer PCs:
+// file dialogs or file access switched off) -- said so, with the way that needs no dialog (drag the folder onto the list)
+const BLOCKED_MS = 600;
 
 async function loadRoots() {
     if (dirs.loaded) return;
@@ -4693,7 +4696,7 @@ async function scanRoot(r) {
                          rootId: r.id, kind, ...src});
     };
     if (r.files) {                                 // the upload field: the files of this visit
-        for (const f of r.files) add(f.webkitRelativePath.split('/').slice(1).join('/') || f.name, {file: f});
+        for (const f of r.files) add(f.relPath || f.webkitRelativePath.split('/').slice(1).join('/') || f.name, {file: f});
     } else try {
         if ((await r.handle.queryPermission({mode: 'read'})) !== 'granted') state = 'ask';
         else {
@@ -4731,15 +4734,83 @@ function folderRows() {
 const rootX = id => `<button type="button" class="secondary dd-root-x" data-root="${id}" title="Remove this folder from the list -- the folder and its files are not touched">×</button>`;
 const libIdSpan = d => (d.label ?? d.id) ? `<span class="dd-lib-id">${esc(d.label ?? d.id)}</span>` : '';
 
+// The picker is asked first, while the click still counts as the user's (nothing awaited before it)
 async function addFolder() {
-    await loadRoots();
-    if (!PICKER) { $('dd-folder-input').click(); return; }
+    if (!PICKER) { pickWithField(); return; }
+    const asked = performance.now();
     let handle;
     try { handle = await window.showDirectoryPicker({id: 'document-desk', mode: 'read'}); }
-    catch (e) { if (e.name !== 'AbortError') status(`No folder added: ${e.message}`, true); return; }
-    for (const r of dirs.roots)
-        if (r.handle && await r.handle.isSameEntry(handle).catch(() => false)) { status(`“${r.name}” is in the list already.`); return; }
+    catch (e) {
+        if (e.name === 'AbortError' && performance.now() - asked > BLOCKED_MS) return;     // closed by the user
+        pickerBlocked(e.name === 'AbortError' ? '' : `${e.name}: ${e.message}`);
+        return;
+    }
+    await loadRoots();
+    if (await knownRoot(handle)) return;
     await addRoot({handle}, handle.name);
+}
+
+// browsers without the folder picker: the folder upload field ("cancel" at once = blocked as well)
+function pickWithField() {
+    const input = $('dd-folder-input'), asked = performance.now();
+    input.addEventListener('cancel', () => { if (performance.now() - asked < BLOCKED_MS) pickerBlocked(''); }, {once: true});
+    input.click();
+}
+
+function pickerBlocked(detail) {
+    status(`The folder picker did not open${detail ? ` (${detail})` : ''} -- this PC's browser settings seem to block it. `
+        + 'Drag the folder from Explorer onto the Folders list instead.', true);
+    if ($('dd-side').hidden) setSide(true);
+}
+
+async function knownRoot(handle) {
+    for (const r of dirs.roots)
+        if (r.handle && await r.handle.isSameEntry(handle).catch(() => false)) { status(`“${r.name}” is in the list already.`); return true; }
+    return false;
+}
+
+// Folders dragged from Explorer onto the list: kept like picked ones (Edge / Chrome give their handles), else read
+// for this visit (the entries of the drop). Taken during the drop event -- the items are gone after it.
+function dropJobs(e) {
+    return Array.from(e.dataTransfer.items || []).filter(i => i.kind === 'file').map(i => ({
+        handle: i.getAsFileSystemHandle ? i.getAsFileSystemHandle().catch(() => null) : Promise.resolve(null),
+        entry: i.webkitGetAsEntry ? i.webkitGetAsEntry() : null,
+    }));
+}
+
+async function dropFolders(jobs) {
+    await loadRoots();
+    let added = 0, files = 0;
+    for (const j of jobs) {
+        const h = await j.handle;
+        if (h && h.kind === 'directory') {
+            if (!await knownRoot(h)) { await addRoot({handle: h}, h.name); added++; }
+            else added++;
+        } else if (j.entry && j.entry.isDirectory) {
+            await addRoot({files: await entryFiles(j.entry)}, j.entry.name);
+            added++;
+        } else files++;
+    }
+    if (!added) status(files ? 'Only folders go onto this list -- drop files onto the desk (or Add files…).'
+        : 'Nothing added -- drag a folder from Explorer onto this list.', true);
+}
+
+// the documents of a dropped folder's entries, with their path inside it (at most MAX_ENTRIES entries)
+async function entryFiles(dir, pre = '', out = [], seen = {n: 0}) {
+    const reader = dir.createReader();
+    for (;;) {
+        const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+        if (!batch.length) return out;
+        for (const en of batch) {
+            if (++seen.n > MAX_ENTRIES || en.name.startsWith('.')) continue;
+            if (en.isDirectory) await entryFiles(en, pre + en.name + '/', out, seen);
+            else if (kindOf({name: en.name, type: ''})) {
+                const f = await new Promise((res, rej) => en.file(res, rej));
+                f.relPath = pre + en.name;
+                out.push(f);
+            }
+        }
+    }
 }
 
 async function addRoot(src, base) {
@@ -4802,6 +4873,17 @@ if (FOLDERS) {
         const list = Array.from(e.target.files || []);
         e.target.value = '';
         if (list.length) addRoot({files: list}, (list[0].webkitRelativePath || '').split('/')[0] || 'Folder');
+    });
+    const sideEl = $('dd-side'), folderDrag = e => hasFiles(e) && !isLibDrag(e);
+    for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) sideEl.addEventListener(type, e => {
+        if (!folderDrag(e)) return;
+        e.preventDefault();
+        e.stopPropagation();                      // not the desk's drop (files as windows)
+        if (type === 'dragleave') { if (!sideEl.contains(e.relatedTarget)) sideEl.classList.remove('dd-side-drop'); return; }
+        if (type !== 'drop') { e.dataTransfer.dropEffect = 'copy'; sideEl.classList.add('dd-side-drop'); return; }
+        sideEl.classList.remove('dd-side-drop');
+        hideDrop();
+        dropFolders(dropJobs(e));
     });
 }
 
