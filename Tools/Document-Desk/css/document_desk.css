@@ -306,6 +306,11 @@ body.dd-side-resizing iframe { pointer-events: none; }
 .dd-menu button { padding: 4px 10px; text-align: left; font-size: 12px; color: #1f2937; background: transparent; border: 0;
     border-radius: 4px; cursor: pointer; }
 .dd-menu button:hover { background: #eef2f7; }
+/* right-click menu in a PDF window (SFM-491) */
+.dd-menu.dd-ctx { min-width: 220px; max-height: calc(100% - 8px); overflow: auto; box-sizing: border-box; }
+.dd-menu.dd-ctx hr { border: 0; border-top: 1px solid #e5e7eb; margin: 3px 0; }
+.dd-menu.dd-ctx button:focus-visible { background: #eef2f7; outline: none; }
+.dd-ctx-hint { color: #9ca3af; font-size: 11px; padding: 3px 10px 1px; border-top: 1px solid #e5e7eb; margin-top: 3px; }
 
 /* documents from the Library (SFM-259) */
 .dd-lib { width: min(760px, calc(100vw - 32px)); padding: 0; overflow: hidden;

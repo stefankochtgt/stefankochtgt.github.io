@@ -595,7 +595,7 @@ document.addEventListener('pointerdown', e => { if (!e.target.closest('.dd-menu,
 
 function zoomMenu(w) {
     const rt = live.get(w.id), viewer = VIEWERS[w.kind];
-    if (rt.el.querySelector('.dd-menu')) { closeMenus(); return; }
+    if (rt.el.querySelector('.dd-menu:not(.dd-ctx)')) { closeMenus(); return; }
     closeMenus();
     const menu = document.createElement('div');
     menu.className = 'dd-menu';
@@ -1221,7 +1221,7 @@ function toolMenu(anchor, parent, pick) {
 
 function appMenu(w) {
     const rt = live.get(w.id);
-    if (rt.el.querySelector('.dd-menu')) { closeMenus(); return; }
+    if (rt.el.querySelector('.dd-menu:not(.dd-ctx)')) { closeMenus(); return; }
     toolMenu(rt.head.querySelector('[data-act="app"]'), rt.el, id => setApp(w, id));
 }
 
@@ -4020,7 +4020,96 @@ async function reloadPdf(w, rt) {
     findDocsChanged();
 }
 
+// ---- right-click menu in a PDF window (SFM-491, user 2026-12-18: "all the document desk function in the top menu shall
+// be accessible by right click in the pdf (those functions that makes sense.. so resize close window not etc)"): the
+// title bar's document functions at the mouse -- an entry only while its button is offered there (same rules: plugin,
+// locked PDF, Library file, standalone), plus what the place allows: a note / link at the clicked point, the selected
+// text highlighted / linked / copied. Window functions (minimize, maximize, close, lock, on top, swap, close other PDFs,
+// a tool instead) stay in the title bar. Shift + right-click = the browser's own menu.
+const offered = (rt, act) => { const b = rt.head.querySelector(`[data-act="${act}"]`); return !!b && !b.hidden; };
+
+function selectedIn(rt) {
+    const sel = window.getSelection();
+    return sel && !sel.isCollapsed && sel.rangeCount && rt.body.contains(sel.getRangeAt(0).commonAncestorContainer)
+        ? sel.toString() : '';
+}
+
+function pdfMenuItems(w, rt, e) {
+    const div = e.target.closest('.dd-page'), n = div ? +div.dataset.page : 0, at = {clientX: e.clientX, clientY: e.clientY};
+    const text = selectedIn(rt), items = [], sep = () => { if (items.length && items[items.length - 1] !== '-') items.push('-'); };
+    if (text.trim()) {
+        items.push(['copy', 'Copy', async () => {
+            try { await navigator.clipboard.writeText(text); status('Copied.'); }
+            catch { document.execCommand('copy'); }
+        }]);
+        if (offered(rt, 'hl')) items.push(['hl-sel', '🖍 Highlight the selected text…', () => highlightSelection(w, rt)]);
+        if (offered(rt, 'link')) items.push(['link-sel', '🔗 Link the selected text to another PDF…', () => linkSelection(w, rt)]);
+        sep();
+    }
+    if (n && rt.pages && rt.pages[n] && rt.pages[n].viewport) {
+        if (offered(rt, 'note')) items.push(['note-here', '📝 Add a note here…', () => addNoteAt(w, rt, n, at)]);
+        if (offered(rt, 'link') && !text.trim()) items.push(['link-here', '🔗 Add a link here…', () => addLinkAt(w, rt, n, at)]);
+    }
+    if (offered(rt, 'hl') && !text.trim())
+        items.push(['hl-tool', rt.noteTool === 'highlight' ? '🖍 Highlight tool off' : '🖍 Highlight tool (then select text)', () => setNoteTool(w, 'highlight')]);
+    if (offered(rt, 'notes')) items.push(['notes', w.notesOpen && !rt.askOpen ? '💬 Hide the notes list' : '💬 Notes, highlights and links', () => ACTIONS.notes(w)]);
+    if (offered(rt, 'ask')) items.push(['ask', rt.askOpen ? 'AI? Close the question panel' : 'AI? Ask the AI about this PDF…', () => ACTIONS.ask(w)]);
+    sep();
+    if (offered(rt, 'back')) items.push(['back', '← Back to where the link was followed', () => goBackIn(w)]);
+    if (!rt.head.querySelector('.dd-pageno').hidden) items.push(['page', 'Go to page…', () => pageJump(w)]);
+    items.push(['in', '+ Zoom in', () => stepZoom(w, 1)], ['out', '− Zoom out', () => stepZoom(w, -1)],
+               ['fit', '↔ Fit width', () => ACTIONS.fit(w)],
+               ['fit-page', 'Fit page', () => { if (pdfViewer.ready(rt) && pdfViewer.fitPage) setZoom(w, pdfViewer.fitPage(w, rt)); }]);
+    sep();
+    if (offered(rt, 'save')) items.push(['save', '💾 Save into the file', () => saveFile(w)]);
+    if (offered(rt, 'lib')) items.push(['lib', `${FOLDERS ? '📁' : '📚'} Show another document here…`, () => openLibrary(w)]);
+    if (offered(rt, 'reveal')) items.push(['reveal', '📂 Show in Explorer', () => revealInExplorer(w)]);
+    if (items[items.length - 1] === '-') items.pop();
+    return items;
+}
+
+function pdfMenu(w, rt, e) {
+    closeMenus();
+    const items = pdfMenuItems(w, rt, e);
+    if (!items.length) return;
+    const sel = window.getSelection(), range = selectedIn(rt) ? sel.getRangeAt(0).cloneRange() : null;
+    const menu = document.createElement('div');
+    menu.className = 'dd-menu dd-ctx';
+    menu.innerHTML = items.map(it => it === '-' ? '<hr>' : `<button type="button" data-ctx="${it[0]}">${esc(it[1])}</button>`).join('')
+        + '<div class="dd-ctx-hint">Shift + right-click: the browser\'s menu</div>';
+    const run = new Map(items.filter(it => it !== '-').map(it => [it[0], it[2]]));
+    menu.addEventListener('pointerdown', ev => ev.stopPropagation());   // the page's own handlers stay out
+    menu.addEventListener('mousedown', ev => ev.preventDefault());       // a click on an entry keeps the selected text
+    menu.addEventListener('click', ev => {
+        const b = ev.target.closest('button[data-ctx]');
+        if (!b) return;
+        ev.stopPropagation();
+        closeMenus();
+        if (range) { sel.removeAllRanges(); sel.addRange(range); }      // the selection as it was at the right-click
+        run.get(b.dataset.ctx)();
+    });
+    rt.el.appendChild(menu);
+    const box = rt.el.getBoundingClientRect();                         // at the mouse, kept inside the window
+    menu.style.left = Math.max(0, Math.min(e.clientX - box.left, box.width - menu.offsetWidth - 4)) + 'px';
+    menu.style.top = Math.max(0, Math.min(e.clientY - box.top, box.height - menu.offsetHeight - 4)) + 'px';
+    const first = menu.querySelector('button');
+    if (first) first.focus({preventScroll: true});
+    menu.addEventListener('keydown', ev => {
+        const list = [...menu.querySelectorAll('button')], i = list.indexOf(document.activeElement);
+        if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeMenus(); rt.body.focus({preventScroll: true}); }
+        else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+            ev.preventDefault(); ev.stopPropagation();
+            list[(i + (ev.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length].focus();
+        }
+    });
+}
+
 function wireNotes(w, rt) {
+    rt.body.addEventListener('contextmenu', e => {           // SFM-491: the title bar's document functions at the mouse
+        if (w.kind !== 'pdf' || e.shiftKey || e.target.closest('.dd-editor, input, textarea, select')) return;
+        e.preventDefault();
+        pdfMenu(w, rt, e);
+    });
     rt.body.addEventListener('mouseup', e => {
         if (w.kind !== 'pdf' || e.target.closest('.dd-editor')) return;
         if (rt.noteTool === 'highlight') setTimeout(() => highlightSelection(w, rt), 0);
