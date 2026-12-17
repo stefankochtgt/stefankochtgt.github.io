@@ -10,9 +10,11 @@ body.dd-clean > header.topbar, body.dd-clean main.dd-main > h1 { display: none; 
 .dd-bar select { width: auto; padding: 4px 6px; font-size: 13px; max-width: 220px; }
 .dd-sep { width: 1px; height: 22px; background: var(--border); }
 .dd-label { font-size: 12px; color: var(--muted); }
-/* the status takes the rest of the line and never wraps it: a changing text must not move the desk */
+/* the status takes the rest of the line and never wraps it: a changing text must not move the desk -- except a warning
+   or a note that must be read whole (SFM-486: cut off, the customer never saw why a folder was not read) */
 .dd-status { font-size: 12px; color: var(--muted); flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; }
+.dd-status.whole { flex-basis: 100%; white-space: normal; overflow: visible; }
 .dd-status.warn { color: var(--error); }
 /* tools as windows (SFM-272) */
 .dd-win[data-kind="app"] .dd-kind { background: #0f766e; }

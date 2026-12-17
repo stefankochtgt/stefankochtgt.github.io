@@ -116,9 +116,13 @@ const saveSoon = () => {
 };
 window.addEventListener('pagehide', () => { if (saveTimer) saveNow(); });
 
-function status(msg, warn = false) {
-    $('dd-status').textContent = msg;
-    $('dd-status').classList.toggle('warn', warn);
+// whole: the text wraps instead of being cut at the end of the line (SFM-486: a warning cut off was not read)
+function status(msg, warn = false, whole = warn) {
+    const bar = $('dd-status');
+    bar.textContent = msg;
+    bar.title = msg;
+    bar.classList.toggle('warn', warn);
+    bar.classList.toggle('whole', whole);
 }
 
 // ---------------------------------------------------------------- files
@@ -4771,6 +4775,8 @@ async function knownRoot(handle) {
 
 // Folders dragged from Explorer onto the list: kept like picked ones (Edge / Chrome give their handles), else read
 // for this visit (the entries of the drop). Taken during the drop event -- the items are gone after it.
+// SFM-486: a policy of this PC may refuse reading through the handle (customer PC: "Allow access again" at once, and
+// allowing is refused too) -- then the drop's entries are read, which that policy does not cover, for this visit.
 function dropJobs(e) {
     return Array.from(e.dataTransfer.items || []).filter(i => i.kind === 'file').map(i => ({
         handle: i.getAsFileSystemHandle ? i.getAsFileSystemHandle().catch(() => null) : Promise.resolve(null),
@@ -4782,12 +4788,15 @@ async function dropFolders(jobs) {
     await loadRoots();
     let added = 0, files = 0;
     for (const j of jobs) {
-        const h = await j.handle;
-        if (h && h.kind === 'directory') {
-            if (!await knownRoot(h)) { await addRoot({handle: h}, h.name); added++; }
-            else added++;
-        } else if (j.entry && j.entry.isDirectory) {
-            await addRoot({files: await entryFiles(j.entry)}, j.entry.name);
+        const h = await j.handle, dir = !!h && h.kind === 'directory';
+        const entryDir = !!j.entry && j.entry.isDirectory;
+        if (dir && (!entryDir || await canRead(h))) {
+            if (!await knownRoot(h)) await addRoot({handle: h}, h.name);
+            added++;
+        } else if (entryDir) {
+            if (dir) await forgetRoot(h);         // the same folder kept unreadable before: replaced by this reading
+            await addRoot({files: await entryFiles(j.entry)}, j.entry.name,
+                          dir ? ' -- this PC does not let the page keep the folder: drag it in again after a reload.' : '');
             added++;
         } else files++;
     }
@@ -4813,7 +4822,15 @@ async function entryFiles(dir, pre = '', out = [], seen = {n: 0}) {
     }
 }
 
-async function addRoot(src, base) {
+const canRead = h => h.queryPermission({mode: 'read'}).then(s => s === 'granted', () => false);
+
+async function forgetRoot(handle) {
+    const same = [];
+    for (const r of dirs.roots) if (r.handle && await r.handle.isSameEntry(handle).catch(() => false)) same.push(r);
+    if (same.length) dirs.roots = dirs.roots.filter(r => !same.includes(r));
+}
+
+async function addRoot(src, base, note = '') {
     let name = base, n = 2;
     while (dirs.roots.some(r => r.name === name)) name = `${base} (${n++})`;
     const r = {id: dirs.nextId++, name, ...src};
@@ -4821,7 +4838,8 @@ async function addRoot(src, base) {
     saveRoots();
     status(`Reading “${name}”…`);
     await foldersChanged(true);
-    status(`“${name}”: ${r.docs.length} document${r.docs.length === 1 ? '' : 's'}${r.cut ? ` (only the first ${MAX_ENTRIES} entries read)` : ''}.`);
+    status(`“${name}”: ${r.docs.length} document${r.docs.length === 1 ? '' : 's'}${r.cut ? ` (only the first ${MAX_ENTRIES} entries read)` : ''}${note || '.'}`,
+           false, !!note);
 }
 
 async function removeRoot(id) {
@@ -4832,12 +4850,14 @@ async function removeRoot(id) {
     await foldersChanged();
 }
 
+const DRAG_AGAIN = 'Drag the folder from Explorer onto this list again: it is then read for this visit.';  // SFM-486
+
 async function grantRoot(id) {
     const r = dirs.roots.find(o => o.id === id);
     if (!r || !r.handle) return;
     try {
-        if ((await r.handle.requestPermission({mode: 'read'})) !== 'granted') { status(`Not allowed to read “${r.name}”.`, true); return; }
-    } catch (e) { status(`“${r.name}”: ${e.message}`, true); return; }
+        if ((await r.handle.requestPermission({mode: 'read'})) !== 'granted') { status(`Not allowed to read “${r.name}”. ${DRAG_AGAIN}`, true); return; }
+    } catch (e) { status(`“${r.name}”: ${e.message} ${DRAG_AGAIN}`, true); return; }
     r.scan = r.docs = null;
     await foldersChanged();
 }
