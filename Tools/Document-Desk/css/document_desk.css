@@ -31,6 +31,28 @@ body.dd-clean > header.topbar, body.dd-clean main.dd-main > h1 { display: none; 
     background: #fff; color: #111827; border-left: 1px solid #d1d5db; border-radius: 0 0 6px 0; padding: 6px; font-size: 12px; }
 .dd-notes[hidden] { display: none; }
 .dd-stage.slim .dd-notes { top: 0; }
+/* Ask AI about a PDF (SFM-490): the same place as the notes, one of the two at a time */
+.dd-win.ask-open .dd-body { margin-right: 320px; }
+.dd-ask { position: absolute; top: 28px; right: 0; bottom: 0; width: 320px; box-sizing: border-box; overflow: auto;
+    background: #fff; color: #111827; border-left: 1px solid #d1d5db; border-radius: 0 0 6px 0; padding: 6px; font-size: 12px; }
+.dd-ask[hidden] { display: none; }
+.dd-stage.slim .dd-ask { top: 0; }
+.dd-ask-q { width: 100%; box-sizing: border-box; min-height: 52px; margin: 0; font: inherit; resize: vertical; }
+.dd-ask .row { display: flex; gap: 4px; margin: 4px 0; }
+.dd-ask .row button { padding: 1px 10px; font-size: 12px; }
+.dd-ask-status { color: #6b7280; margin: 4px 0; overflow-wrap: anywhere; }
+.dd-ask-status.bad { color: #b91c1c; }
+.dd-ask-tag { font-weight: 600; color: #8a5a00; margin: 4px 0; }
+.dd-ask-answer { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+.dd-ask-cite a { color: #1d4ed8; }
+.dd-ask-cite .quote { font-style: italic; }
+.dd-ask-cite.bad, .dd-ask-cite.bad a { color: #b91c1c; }
+.dd-ask-check { margin-top: 8px; }
+.dd-ask-check.ok { color: #1d6b2f; } .dd-ask-check.bad { color: #b91c1c; }
+.dd-ask-check ul { margin: 4px 0 0; padding-left: 18px; }
+.dd-askmarks { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.dd-askmark { position: absolute; background: rgba(250, 204, 21, .45); outline: 2px solid #f59e0b; border-radius: 2px;
+    mix-blend-mode: multiply; }
 .dd-notes-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
 .dd-notes-head select { width: auto; padding: 1px 4px; font-size: 12px; }
 .dd-note { border: 1px solid #e5e7eb; border-left: 4px solid var(--c); border-radius: 4px; padding: 4px 6px; margin-bottom: 5px;
@@ -157,6 +179,11 @@ body.dd-side-resizing iframe { pointer-events: none; }
 .dd-tools button:hover { background: #e2e6ec; }
 .dd-tools button.on { background: #dbeafe; border-color: #93c5fd; color: #1d4ed8; }
 .dd-tools .dd-zoom { min-width: 44px; font-variant-numeric: tabular-nums; }
+/* a title bar that doesn't fit: compact buttons (fitHead()) */
+.dd-head.tight { gap: 3px; padding: 0 2px 0 4px; }
+.dd-head.tight .dd-tools button { padding: 0 2px; min-width: 18px; }
+.dd-head.tight .dd-tools .dd-zoom { min-width: 34px; }
+.dd-head.tighter .dd-tools [data-act=out], .dd-head.tighter .dd-tools [data-act=in], .dd-head.tighter .dd-tools [data-act=fit] { display: none; }
 .dd-win.locked .dd-tools [data-act="max"] { opacity: .35; }
 .dd-body { position: relative; flex: 1; min-height: 0; overflow: auto; background: #e9ecf0; border-radius: 0 0 6px 6px; }
 .dd-win[data-kind="sheet"] .dd-body, .dd-win[data-kind="csv"] .dd-body { background: #fff; }

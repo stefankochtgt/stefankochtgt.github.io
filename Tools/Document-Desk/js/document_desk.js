@@ -239,9 +239,10 @@ function mount(w) {
         <button type="button" data-act="lib" title="Show a document of ${SRC} in this window instead">${FOLDERS ? '📁' : '📚'}</button>
         <button type="button" data-act="app" title="Show a tool in this window instead: Text from screenshot, Manual FTA">🧰</button>
         <button type="button" data-act="save" title="Save the changes into the file (Ctrl+S)">💾</button>
+        <button type="button" data-act="reword" title="Reword the selected cell's text with AI -- checked by the program; nothing changes until you accept (SFM-489)">AI…</button>
         <button type="button" data-act="reveal" title="Show the file in Windows Explorer (its folder opens with the file selected)">📂</button>
         <button type="button" data-act="markup" hidden>✎</button>
-        <button type="button" data-act="hl" title="Highlight: select text on the page (a comment is optional) -- written into the PDF">🖍</button><button type="button" data-act="note" title="Note: click on the page where it goes -- written into the PDF">📝</button><button type="button" data-act="link" title="Link to a page of another PDF on the desk: click on the page or select text, then choose the window and the page -- written into the PDF (Acrobat follows it too)">🔗</button><button type="button" data-act="notes" title="The notes, highlights and links of this PDF: list, edit, delete">💬</button>
+        <button type="button" data-act="hl" title="Highlight: select text on the page (a comment is optional) -- written into the PDF">🖍</button><button type="button" data-act="note" title="Note: click on the page where it goes -- written into the PDF">📝</button><button type="button" data-act="link" title="Link to a page of another PDF on the desk: click on the page or select text, then choose the window and the page -- written into the PDF (Acrobat follows it too)">🔗</button><button type="button" data-act="notes" title="The notes, highlights and links of this PDF: list, edit, delete">💬</button><button type="button" data-act="ask" title="Ask the AI about this PDF -- the answer names the pages and quotes the words it comes from; a click on a reference shows the place (SFM-490)">AI?</button>
         <button type="button" data-act="out" title="Zoom out (Ctrl + mouse wheel, Ctrl + −)">−</button><button type="button" data-act="zoom" class="dd-zoom" title="Zoom: a level, fit width or fit page"></button><button type="button" data-act="in" title="Zoom in (Ctrl + mouse wheel, Ctrl + +)">+</button>
         <button type="button" data-act="fit" title="Fit the width once (the zoom then stays as it is)">↔</button>
         <button type="button" data-act="top" title="Always on top of the other windows">📌</button>
@@ -250,11 +251,12 @@ function mount(w) {
         <button type="button" data-act="others" title="Close all other PDFs on the desk -- this one stays (SFM-480)">⊠</button>
         <button type="button" data-act="max" title="Fill the desk / back (or double-click the title bar)">▢</button>
         <button type="button" data-act="close" title="Close">✕</button></span></div>
-        <div class="dd-body" tabindex="-1"></div><div class="dd-tabs" hidden></div><div class="dd-notes" hidden></div>`
+        <div class="dd-body" tabindex="-1"></div><div class="dd-tabs" hidden></div><div class="dd-notes" hidden></div><div class="dd-ask" hidden></div>`
         + DIRS.map(d => `<i class="dd-rs" data-dir="${d}"></i>`).join('');
     stage.appendChild(el);
     const rt = {el, head: el.querySelector('.dd-head'), body: el.querySelector('.dd-body'), info: el.querySelector('.dd-info'),
-                tabs: el.querySelector('.dd-tabs'), notesBox: el.querySelector('.dd-notes'), gen: 0, notes: [],
+                tabs: el.querySelector('.dd-tabs'), notesBox: el.querySelector('.dd-notes'), askBox: el.querySelector('.dd-ask'),
+                gen: 0, notes: [],
                 noteTool: null, activeNote: null};
     live.set(w.id, rt);
     wireNotes(w, rt);
@@ -307,7 +309,18 @@ function mount(w) {
         setZoom(w, rt.wheelZoom, {x: Math.max(0, e.clientX - box.left), y: Math.max(0, e.clientY - box.top)});
     }, {passive: false});
     paint(w);
+    headFit.observe(el);
     openDocument(w);
+}
+
+// A title bar whose buttons don't fit (a narrow window, e.g. three PDFs side by side) gets compact buttons, then loses
+// − / + / ↔ (zoom levels and Fit width stay in the zoom button's menu, Ctrl + wheel zooms), so ▁ / ▢ / ✕ stay inside the window (SFM-490: the AI? button made the PDF bar too wide at a third of 1600 px)
+const headFit = new ResizeObserver(entries => entries.forEach(e => { const rt = live.get(+e.target.dataset.id); if (rt) fitHead(rt); }));
+function fitHead(rt) {
+    const h = rt.head;
+    h.classList.remove('tight', 'tighter');
+    if (h.scrollWidth > h.clientWidth + 1) h.classList.add('tight');
+    if (h.scrollWidth > h.clientWidth + 1) h.classList.add('tighter');     // − + ↔ go: the zoom button's menu has them
 }
 
 function labelWindow(w) {
@@ -318,6 +331,9 @@ function labelWindow(w) {
     rt.head.querySelector('[data-act="save"]').hidden = !EDITABLE[w.kind] || (w.kind === 'pdf' && !!w.libId);
     rt.head.querySelector('[data-act="notes"]').hidden = w.kind !== 'pdf';
     rt.head.querySelector('[data-act="others"]').hidden = w.kind !== 'pdf';     // SFM-480
+    rt.head.querySelector('[data-act="reword"]').hidden = !AI_ON || (w.kind !== 'sheet' && w.kind !== 'csv');   // SFM-489
+    rt.head.querySelector('[data-act="ask"]').hidden = !AI_ON || w.kind !== 'pdf';                              // SFM-490
+    closeAsk(rt, true);
     // SFM-301: only a file of the Library has a known place on this PC (the browser never tells where a dropped file is)
     rt.head.querySelector('[data-act="reveal"]').hidden = !REVEAL || !w.libId;
     rt.head.querySelector('[data-act="hl"]').hidden = rt.head.querySelector('[data-act="note"]').hidden =
@@ -355,7 +371,7 @@ function paint(w) {
     btn('max').classList.toggle('on', !!w.max);
     btn('zoom').textContent = w.zoom ? Math.round(w.zoom * 100) + '%' : '…';
     const wordComments = w.kind === 'word' && rt.word ? rt.word.comments : 0;            // SFM-387
-    const notesOpen = (w.kind === 'pdf' || wordComments > 0) && !!w.notesOpen;
+    const notesOpen = (w.kind === 'pdf' || wordComments > 0) && !!w.notesOpen && !rt.askOpen;
     btn('notes').classList.toggle('on', notesOpen);
     btn('notes').hidden = !(w.kind === 'pdf' || wordComments > 0);
     btn('notes').title = w.kind === 'word' ? "The document's comments: author, date, text, the commented passage, replies"
@@ -368,6 +384,10 @@ function paint(w) {
     btn('hl').hidden = btn('note').hidden = btn('link').hidden = w.kind !== 'pdf' || !NOTES_ON || !!rt.locked;    // SFM-321
     rt.el.classList.toggle('notes-open', notesOpen);
     rt.notesBox.hidden = !notesOpen;
+    rt.el.classList.toggle('ask-open', !!rt.askOpen);                // SFM-490
+    rt.askBox.hidden = !rt.askOpen;
+    btn('ask').classList.toggle('on', !!rt.askOpen);
+    fitHead(rt);                                              // buttons shown / hidden may change what fits
     rt.body.classList.toggle('tool-note', rt.noteTool === 'note');
     rt.body.classList.toggle('tool-any', !!rt.noteTool);        // the PDF's own links rest while a tool is on (SFM-319)
 }
@@ -390,6 +410,7 @@ function closeWindow(w, force = false) {
     const rt = live.get(w.id);
     VIEWERS[w.kind].close(rt);
     rt.gen++;
+    headFit.unobserve(rt.el);
     rt.el.remove();
     live.delete(w.id);
     desk.windows = desk.windows.filter(o => o !== w);
@@ -518,7 +539,9 @@ const ACTIONS = {
     hl: w => setNoteTool(w, 'highlight'),
     note: w => setNoteTool(w, 'note'),
     link: w => setNoteTool(w, 'link'),
-    notes: w => { w.notesOpen = !w.notesOpen; paint(w); renderNotes(w, live.get(w.id)); saveSoon(); },
+    notes: w => { const rt = live.get(w.id); w.notesOpen = rt.askOpen || !w.notesOpen; closeAsk(rt); paint(w); renderNotes(w, rt); saveSoon(); },
+    reword: w => rewordCell(w),
+    ask: w => toggleAsk(w),
     lib: w => openLibrary(w),
     app: w => appMenu(w),
     out: w => stepZoom(w, -1),
@@ -1116,6 +1139,7 @@ const pdfViewer = {
             if (gen !== rt.renderGen || !p.shown) return;
             p.div.dataset.drawn = '1';
             markPdfPage(w, rt, n);
+            markAsk(rt, n);
         } catch (e) {
             if (!e || e.name !== 'RenderingCancelledException') console.warn('Document Desk: page', n, e);
         }
@@ -1139,6 +1163,7 @@ const pdfViewer = {
         this.stopAll(rt);
         if (rt.pdf) rt.pdf.destroy();
         rt.pdf = rt.pages = rt.sizes = rt.textCache = null;
+        closeAsk(rt, true);
         rt.locked = rt.pwLocked = false;
     },
 };
@@ -1521,15 +1546,17 @@ function editText(cell, st) {
     return String(cell.v);
 }
 
-// [[row, column, typed text], ...] into the open sheet, as one step to undo
-function writeCells(w, rt, list) {
+// [[row, column, typed text], ...] into the open sheet, as one step to undo; asText: never a formula / number / date
+// (an accepted AI proposal, SFM-489)
+function writeCells(w, rt, list, asText = false) {
     const book = rt.book, sh = sheetOf(rt), undo = [];
     for (const [r, c, text] of list) {
         const k = r * KEY + c, why = lockedReason(sh, k, text);
         if (why) { status(why, true); continue; }
         const old = sh.cells.get(k);
         undo.push({sheet: rt.sheet, r, c, cell: old ? {...old} : null});
-        const val = book.csv ? (text === '' ? null : {v: text, t: 'str'}) : parseInput(text, old && cellStyle(book, old.s));
+        const val = text === '' && (asText || book.csv) ? null : asText ? {v: text, t: book.csv ? 'str' : 'inlineStr'}
+            : book.csv ? {v: text, t: 'str'} : parseInput(text, old && cellStyle(book, old.s));
         setCell(book, sh, r, c, val);
     }
     if (!undo.length) return;
@@ -3518,6 +3545,252 @@ function rewordButton(ta, about = {}) {
                                       onAccept: after => { ta.value = after; ta.focus(); } });
     };
     return b;
+}
+
+// ---- Reword with AI for a sheet cell (SFM-489, user 2026-12-17: "add AI Reword functionality to the excel sheet
+// editor in document desk"): the selected cell's text through the reword dialog (plugin "ai"); Accept writes it into
+// the cell as text (never a formula / number, whatever the AI wrote) as one step to undo -- the window is then
+// changed, 💾 saves; the dialog logs it in the project. Only cells holding a text, never a formula.
+function rewordCell(w) {
+    const rt = live.get(w.id);
+    if (!AI_ON || !rt || !rt.book) return;
+    if (!window.RewordDialog) { status('The AI dialog is not loaded -- reload the page.', true); return; }
+    commitEdit(w, rt);
+    if (!rt.sel) { status('Select the cell whose text the AI shall reword first.', true); return; }
+    const sheet = rt.sheet, sh = sheetOf(rt), {k, r, c} = rt.sel, cell = sh.cells.get(k);
+    const why = lockedReason(sh, k) || (cell && cell.f ? 'This cell holds a formula -- only a text can be reworded.' : '')
+        || (!cell || typeof cell.v !== 'string' || !cell.v.trim() || cell.num ? 'Only a cell holding a text can be reworded.' : '');
+    if (why) { status(why, true); return; }
+    const before = cell.v, ref = colName(c) + r;
+    window.RewordDialog.forCell({
+        text: before, document: w.libId || w.name, sheet: sh.name, cell: ref,
+        onAccept: after => {
+            const now = live.get(w.id) === rt && rt.book && rt.sheet === sheet ? sheetOf(rt).cells.get(k) : null;
+            if (!now || now.v !== before || now.f) throw new Error(`${ref} has changed since the proposal was made -- ask again.`);
+            writeCells(w, rt, [[r, c, after]], true);
+            selectCell(w, rt, k, true);
+            status(`${ref}: the AI's wording is in the cell -- 💾 saves it into the file, Ctrl+Z takes it back.`);
+        },
+    });
+}
+
+// ---- Ask the AI about a PDF (SFM-490, user 2026-12-17: "also add an ask AI about the document function for pdf
+// viewer in document desk" -> "it should add references about where in the pdf it found the information"): a panel on
+// the right of the window; the page texts (the search's pdfText()) go to POST /api/model-chat/ask-document (plugin
+// "ai", only with data-ai: never in the standalone), the program picks the passages, the AI answers with [p. N: "words"]
+// references, the program checks them (doc_ask.check()) and a click on one goes to the page and marks the words.
+// Nothing is stored; the answer is marked [AI-GENERATED -- review required].
+function toggleAsk(w) {
+    const rt = live.get(w.id);
+    if (!rt || w.kind !== 'pdf') return;
+    if (rt.askOpen) { closeAsk(rt); paint(w); return; }
+    rt.askOpen = true;
+    if (!rt.askBox.firstChild) buildAsk(w, rt);
+    paint(w);
+    rt.askBox.querySelector('.dd-ask-q').focus();
+}
+
+// clear: a new document in the window -- the question and the answer go too
+function closeAsk(rt, clear = false) {
+    if (!rt) return;
+    if (rt.askCtl) rt.askCtl.abort();
+    rt.askCtl = null;
+    rt.askOpen = false;
+    rt.askMark = null;
+    (rt.pages || []).forEach((p, n) => { if (p) markAsk(rt, n); });
+    if (clear && rt.askBox) rt.askBox.replaceChildren();
+}
+
+function buildAsk(w, rt) {
+    const box = rt.askBox;
+    box.innerHTML = `<div class="dd-notes-head"><b>Ask AI about this PDF</b><button type="button" class="secondary" data-ask="close" title="Close">✕</button></div>
+        <textarea class="dd-ask-q" maxlength="500" placeholder="A question about this document (Enter asks, Shift+Enter = new line)"></textarea>
+        <div class="row"><button type="button" data-ask="go">Ask</button><button type="button" class="secondary" data-ask="stop" hidden>Stop</button><button type="button" class="secondary" data-ask="copy" hidden>Copy</button></div>
+        <div class="dd-ask-status"></div><div class="dd-ask-tag" hidden></div><div class="dd-ask-answer"></div><div class="dd-ask-check" hidden></div>`;
+    for (const t of ['pointerdown', 'mouseup', 'click']) box.addEventListener(t, e => e.stopPropagation());
+    const q = box.querySelector('.dd-ask-q');
+    q.addEventListener('keydown', e => {
+        e.stopPropagation();                               // the desk's keys (search, page keys) stay out of the field
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); askDocument(w, rt); }
+        else if (e.key === 'Escape') { e.preventDefault(); closeAsk(rt); paint(w); }
+    });
+    box.querySelector('[data-ask=close]').onclick = () => { closeAsk(rt); paint(w); };
+    box.querySelector('[data-ask=go]').onclick = () => askDocument(w, rt);
+    box.querySelector('[data-ask=stop]').onclick = () => { if (rt.askCtl) rt.askCtl.abort(); };
+    box.querySelector('[data-ask=copy]').onclick = async () => {
+        try {
+            await navigator.clipboard.writeText(`${box.querySelector('.dd-ask-tag').textContent}\n${box.querySelector('.dd-ask-answer').textContent}`);
+            askStatus(rt, 'Copied.');
+        } catch (e) { askStatus(rt, 'Copying failed: ' + e.message, true); }
+    };
+}
+
+function askStatus(rt, text, bad = false) {
+    const el = rt.askBox.querySelector('.dd-ask-status');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('bad', bad);
+}
+
+async function askDocument(w, rt) {
+    const box = rt.askBox, question = box.querySelector('.dd-ask-q').value.trim();
+    if (!question) { askStatus(rt, 'Type a question first.', true); return; }
+    if (!rt.pdf) { askStatus(rt, rt.el.dataset.state === 'locked' ? 'Enter the PDF\'s password first.' : 'The PDF is not open yet.', true); return; }
+    if (rt.askCtl) rt.askCtl.abort();
+    const ctl = rt.askCtl = new AbortController(), mine = () => rt.askCtl === ctl;
+    const answer = box.querySelector('.dd-ask-answer'), tag = box.querySelector('.dd-ask-tag'), check = box.querySelector('.dd-ask-check');
+    answer.replaceChildren();
+    tag.hidden = check.hidden = true;
+    box.querySelector('[data-ask=copy]').hidden = true;
+    box.querySelector('[data-ask=stop]').hidden = false;
+    box.querySelector('[data-ask=go]').disabled = true;
+    rt.askMark = null;
+    rt.pages.forEach((p, n) => { if (p) markAsk(rt, n); });
+    let text = '';
+    try {
+        const pages = await pdfText(rt, (i, n) => { if (!mine()) return false; if (i % 10 === 1) askStatus(rt, `Reading the text … p. ${i} / ${n}`); });
+        if (!pages || !mine()) return;
+        askStatus(rt, 'The program chooses the passages for the AI …');
+        const page = +(rt.head.querySelector('.dd-pageno')?.dataset.page) || null;
+        const resp = await fetch('/api/model-chat/ask-document', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, signal: ctl.signal,
+            body: JSON.stringify({name: w.name, question, page, pages: pages.slice(1).map(p => p ? p.text : '')})});
+        if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || resp.statusText);
+        const reader = resp.body.getReader(), decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+            const {value, done} = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, {stream: true});
+            let nl;
+            while ((nl = buffer.indexOf('\n')) >= 0) {
+                const line = buffer.slice(0, nl);
+                buffer = buffer.slice(nl + 1);
+                if (!line.trim() || !mine()) continue;
+                const ev = JSON.parse(line);
+                if (ev.type === 'context') {
+                    tag.hidden = false;
+                    tag.textContent = `[AI-GENERATED -- review required] answered by ${ev.model}`;
+                    tag.title = `Given to the AI: ${pageList(ev.pages)} of ${ev.of} (${ev.by_words
+                        ? 'the passages sharing the most words with the question'
+                        : 'no word of the question is in the PDF: the current page and the pages from the start'})`;
+                    askStatus(rt, `The AI (${ev.model}) reads ${pageList(ev.pages)} of ${ev.of} …`);
+                } else if (ev.type === 'token') {
+                    text += ev.text;
+                    answer.textContent = text;
+                } else if (ev.type === 'done') {
+                    showAnswer(w, rt, text, ev.check);
+                    askStatus(rt, `Done${ev.total_s ? ' in ' + ev.total_s + ' s' : ''}. ${tag.title}.`);
+                    box.querySelector('[data-ask=copy]').hidden = false;
+                } else if (ev.type === 'error') askStatus(rt, ev.message, true);
+            }
+        }
+    } catch (e) {
+        if (e.name === 'AbortError') askStatus(rt, text ? 'Stopped -- the references were not checked.' : 'Stopped.');
+        else askStatus(rt, e.message, true);
+    } finally {
+        if (mine()) {
+            rt.askCtl = null;
+            box.querySelector('[data-ask=stop]').hidden = true;
+            box.querySelector('[data-ask=go]').disabled = false;
+        }
+    }
+}
+
+function pageList(pages) {
+    if (!pages || !pages.length) return 'no page';
+    const runs = [];
+    for (const n of pages) {
+        const last = runs[runs.length - 1];
+        if (last && n === last[1] + 1) last[1] = n; else runs.push([n, n]);
+    }
+    return (pages.length === 1 ? 'p. ' : 'pp. ') + runs.map(([a, b]) => a === b ? a : `${a}–${b}`).join(', ');
+}
+
+// The answer with its references as links (checked ones plain, the others red with the reason below)
+function showAnswer(w, rt, text, check) {
+    const box = rt.askBox, answer = box.querySelector('.dd-ask-answer'), out = [];
+    let at = 0;
+    for (const ref of (check && check.refs) || []) {
+        if (ref.start < at) continue;
+        out.push(document.createTextNode(text.slice(at, ref.start)));
+        const cite = document.createElement('span');
+        cite.className = 'dd-ask-cite' + (ref.ok ? '' : ' bad');
+        cite.append('[');
+        const link = (label, n, found) => {
+            const a = document.createElement('a');
+            a.href = '#';
+            a.textContent = label;
+            a.dataset.page = n;
+            a.title = found ? `p. ${found.page}: the quoted words, checked -- click to show them` : `Go to p. ${n}`;
+            a.onclick = e => { e.preventDefault(); goAskRef(w, rt, n, found); };
+            return a;
+        };
+        ref.pages.forEach((n, j) => {
+            if (j) cite.append(', ');
+            cite.append(link(`p. ${n}`, n, ref.found && ref.found.page === n ? ref.found : null));
+        });
+        if (ref.quote) {
+            cite.append(': ');
+            const q = ref.found ? link(`“${ref.quote}”`, ref.found.page, ref.found) : document.createElement('q');
+            if (!ref.found) { q.textContent = ref.quote; q.title = 'Not found word for word in the PDF'; }
+            q.classList.add('quote');
+            cite.append(q);
+        }
+        cite.append(']');
+        out.push(cite);
+        at = ref.end;
+    }
+    out.push(document.createTextNode(text.slice(at)));
+    answer.replaceChildren(...out);
+    const el = box.querySelector('.dd-ask-check');
+    el.hidden = !check;
+    if (!check) return;
+    const quoted = check.refs.filter(r => r.found).length;
+    el.className = 'dd-ask-check ' + (check.ok ? 'ok' : 'bad');
+    el.innerHTML = check.ok
+        ? `Checked by the program: ${check.refs.length} reference(s), each to a page given to the AI`
+          + (quoted ? `; ${quoted} quote(s) found word for word in the PDF.` : '.')
+        : `Checked by the program: ${check.findings.length} problem(s) -- read the answer with care.<ul>`
+          + check.findings.map(f => `<li>${esc(f.message)}</li>`).join('') + '</ul>';
+}
+
+// To the page of a reference; a checked quote is marked there (its text-layer items) until the next question / close
+function goAskRef(w, rt, n, found) {
+    if (!rt.pages || !rt.pages[n]) return;
+    if (w.min) restore(w);
+    activate(w);
+    remember(w, rt);
+    const p = rt.pages[n], pg = rt.textCache && rt.textCache.pages[n];
+    rt.askMark = found ? {page: n, start: found.start, end: found.end} : null;
+    let y = 0;
+    if (found && pg) {
+        const item = Math.max(0, upperBound(pg.starts, found.start) - 1);
+        y = Math.max(0, (pg.ys[item] || 0) * p.div.offsetHeight - rt.body.clientHeight / 3);
+    }
+    goToPage(w, rt, n, y);
+    rt.pages.forEach((q, i) => { if (q) markAsk(rt, i); });
+}
+
+// The marked quote on a drawn page: boxes over its text-layer items, in a layer of its own (drawMarks() rewrites
+// .dd-marks); drawn again whenever the page is (zoom, scrolled back into view)
+function markAsk(rt, n) {
+    const p = rt.pages && rt.pages[n];
+    if (!p) return;
+    p.div.querySelectorAll('.dd-askmarks').forEach(m => m.remove());
+    const m = rt.askMark, pg = rt.textCache && rt.textCache.pages[n];
+    if (!m || m.page !== n || !p.layer || !pg) return;
+    const layer = document.createElement('div'), b = p.div.getBoundingClientRect(), divs = p.layer.textDivs;
+    layer.className = 'dd-askmarks';
+    for (let i = Math.max(0, upperBound(pg.starts, m.start) - 1); i < pg.starts.length && pg.starts[i] < m.end; i++) {
+        const r = divs[i] && divs[i].getBoundingClientRect();
+        if (!r || r.width < 1) continue;
+        const el = document.createElement('div');
+        el.className = 'dd-askmark';
+        Object.assign(el.style, {left: r.left - b.left + 'px', top: r.top - b.top + 'px', width: r.width + 'px', height: r.height + 'px'});
+        layer.appendChild(el);
+    }
+    p.div.appendChild(layer);
 }
 
 // A small editor on page p at (left, top); resolves with the text, or null (cancel)
