@@ -4699,7 +4699,12 @@ async function scanRoot(r) {
             docs.push({id: `${r.id}:${path}`, label: '', name, title: name, path, root: r.name, root_label: r.name,
                          rootId: r.id, kind, ...src});
     };
-    if (r.files) {                                 // the upload field: the files of this visit
+    if (r.entry) try {                             // a dropped folder's entry: read from disk again on every ⟳ (SFM-486)
+        for (const f of await entryFiles(r.entry)) add(f.relPath, {file: f});
+    } catch (e) {
+        state = 'gone';
+        docs.length = 0;
+    } else if (r.files) {                          // the upload field: the files of this visit
         for (const f of r.files) add(f.relPath || f.webkitRelativePath.split('/').slice(1).join('/') || f.name, {file: f});
     } else try {
         if ((await r.handle.queryPermission({mode: 'read'})) !== 'granted') state = 'ask';
@@ -4795,7 +4800,7 @@ async function dropFolders(jobs) {
             added++;
         } else if (entryDir) {
             if (dir) await forgetRoot(h);         // the same folder kept unreadable before: replaced by this reading
-            await addRoot({files: await entryFiles(j.entry)}, j.entry.name,
+            await addRoot({entry: j.entry}, j.entry.name,
                           dir ? ' -- this PC does not let the page keep the folder: drag it in again after a reload.' : '');
             added++;
         } else files++;
