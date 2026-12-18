@@ -997,11 +997,28 @@
         if (!gates.length) errors.push('The Reliability Workbench file contains no gates.');
         return { root: new DOMParser().parseFromString(s + '</faultTreeExport>\n', 'application/xml').documentElement, notes, errors: [...new Set(errors)] };
     }
+    // fta_export.py :: without_control_chars(): characters XML 1.0 does not allow (Isograph writes &#31;) -> spaces
+    const xmlChar = c => c === 0x9 || c === 0xA || c === 0xD || (c >= 0x20 && c <= 0xD7FF) || (c >= 0xE000 && c <= 0xFFFD) || (c >= 0x10000 && c <= 0x10FFFF);
+    function withoutControlChars(text) {
+        const places = [];
+        const cleaned = text.replace(/&#(x[0-9A-Fa-f]+|[0-9]+);|[\x00-\x08\x0B\x0C\x0E-\x1F]/g, (m, value, at) => {
+            if (value !== undefined && xmlChar(value[0] === 'x' ? parseInt(value.slice(1), 16) : parseInt(value, 10))) return m;
+            places.push(at);
+            return ' ';
+        });
+        return { text: cleaned, count: places.length, line: places.length ? text.slice(0, places[0]).split('\n').length : 0 };
+    }
     function previewImport(data, text, analysis) {
-        const doc = new DOMParser().parseFromString(text, 'application/xml');
-        if (doc.querySelector('parsererror')) throw new FtaError('Not a readable XML file.');
+        let doc = new DOMParser().parseFromString(text, 'application/xml'), cleanedNote = '';
+        if (doc.querySelector('parsererror')) {
+            const cleaned = withoutControlChars(text);
+            if (cleaned.count) doc = new DOMParser().parseFromString(cleaned.text, 'application/xml');
+            if (!cleaned.count || doc.querySelector('parsererror')) throw new FtaError('Not a readable XML file.');
+            cleanedNote = `${cleaned.count} control character(s) that XML does not allow (such as &#31;, first in line ${cleaned.line}) became spaces.`;
+        }
         let root = doc.documentElement, notes = [], conversionErrors = [];
         if (root.tagName === 'XMLExport') ({ root, notes, errors: conversionErrors } = rwbToManual(root));
+        if (cleanedNote) notes.splice(notes.length ? 1 : 0, 0, cleanedNote);
         if (root.tagName !== 'faultTreeExport' || root.getAttribute('format') !== FORMAT)
             throw new FtaError('Not an Integrity Workbench fault tree export (<faultTreeExport format="safety-model-fta">) or a Reliability Workbench XML export (<XMLExport>).');
         if (root.getAttribute('version') !== VERSION) throw new FtaError(`Export format version ${root.getAttribute('version')} is not supported (this tool reads ${VERSION}).`);
