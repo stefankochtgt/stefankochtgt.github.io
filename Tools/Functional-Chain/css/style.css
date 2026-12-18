@@ -222,3 +222,8 @@ button.srch-opt { flex: none; padding: 1px 5px; min-width: 24px; font-size: 11px
     color: var(--muted); background: transparent; border: 1px solid var(--border); }
 button.srch-opt.on { color: var(--accent); background: #dbeafe; border-color: #93c5fd; }
 button.srch-opt.srch-word { text-decoration: underline; text-underline-offset: 2px; }
+/* SFM-494: favourite field star on an edit form's label -- starred = offered in the Structure View's right-click menu */
+button.fav-star { padding: 0 3px; margin-left: 4px; font-size: 15px; line-height: 1; vertical-align: -1px;
+    color: var(--muted); background: transparent; border: 0; cursor: pointer; }
+button.fav-star:hover { color: #b8860b; }
+button.fav-star.on { color: #e0a800; }
