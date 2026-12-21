@@ -910,6 +910,16 @@
         kids.forEach(k => checkEvents(k, where, errors));
     }
     // Isograph Reliability Workbench XML export -> the manual export format (rwb_import.py, SFM-189) -- keep in step
+    // SFM-504: what the Manual FTA can't draw is approximated and labelled "CHECK:" -- rwb_import.py :: OTHER_GATES /
+    // GATE_ALIASES / check_notes(), keep the texts equal (a browser test compares the notes and the labels)
+    const RWB_CHECK = 'CHECK: ';
+    const RWB_OTHER_GATES = {
+        VOTE: ['or', 'an OR gate fails when one input fails, a VOTE gate only when k of them do -- the imported tree is on the safe side'],
+        XOR: ['or', 'an OR gate also fails when several inputs fail -- the imported tree is on the safe side'],
+        PAND: ['and', 'the order in which the inputs fail is not modelled -- the imported tree is on the safe side'],
+        NOT: ['or', 'the inversion is not modelled -- check the logic'],
+    };
+    const RWB_GATE_ALIASES = { 'PRIORITY AND': 'PAND', 'PRIORITY-AND': 'PAND', 'PRIORITYAND': 'PAND', 'K/N': 'VOTE', 'KOFN': 'VOTE' };
     function rwbToManual(root) {
         const rows = tag => [...root.children].filter(c => c.tagName === tag);
         const text = (el, name) => { const c = [...el.children].find(x => x.tagName === name); return c ? c.textContent.trim() : ''; };
@@ -919,6 +929,9 @@
         const notes = ['Isograph Reliability Workbench XML export -- read: Gates, PrimaryEvents, GateInputs (everything else in the file is not used).'];
         const errors = [], used = new Set(), renamed = [];
         const transfers = new Set(), inhibits = new Set(), otherEvents = new Map();   // insertion-ordered, once per ID
+        const specialEvents = { House: new Set(), Conditional: new Set() }, otherGates = new Map(), several = new Set();
+        const loops = new Set(), unreadable = [], badInputs = new Map(), checked = new Set();
+        const skip = (gate, reason) => { unreadable.push(reason); if (gateRow.has(gate)) badInputs.set(gate, (badInputs.get(gate) || 0) + 1); };
         const listed = (ids, limit = 10) => ids.slice(0, limit).join(', ') + (ids.length > limit ? ` ... and ${ids.length - limit} more` : '');
         const cleanId = (raw, row) => {
             let neu = raw.replace(/[^A-Za-z0-9_.\/-]+/g, '_').replace(/\/{2,}/g, '/').replace(/^[_.\/-]+|[_.\/-]+$/g, '') || row;
@@ -935,12 +948,12 @@
         for (const el of rows('GateInputs')) {
             const gate = text(el, 'Gate'), kind = text(el, 'ObjectType');
             const index = Number(text(el, 'ObjectIndex')), order = Number(text(el, 'SubIndex') || 0);
-            if (text(el, 'ObjectIndex') === '' || !Number.isInteger(index) || !Number.isInteger(order)) { errors.push(`GateInputs of ${gate}: ObjectIndex / SubIndex is not a number.`); continue; }
-            if (!gateRow.has(gate)) { errors.push(`GateInputs: there is no gate ${gate}.`); continue; }
+            if (text(el, 'ObjectIndex') === '' || !Number.isInteger(index) || !Number.isInteger(order)) { skip(gate, `GateInputs of ${gate}: ObjectIndex / SubIndex is not a number`); continue; }
+            if (!gateRow.has(gate)) { skip(gate, `GateInputs: there is no gate ${gate}`); continue; }
             const table = kind === 'Gate' ? 'gate' : kind === 'Primary event' ? 'event' : '';
-            if (!table) { errors.push(`GateInputs of ${gate}: unknown ObjectType '${kind}'.`); continue; }
+            if (!table) { skip(gate, `GateInputs of ${gate}: unknown ObjectType '${kind}'`); continue; }
             if (!(index >= 0 && index < (table === 'gate' ? gates.length : events.length))) {
-                errors.push(`GateInputs of ${gate}: there is no ${table === 'gate' ? 'gate' : 'primary event'} in row ${index} (ObjectIndex is the row position, 0-based).`);
+                skip(gate, `GateInputs of ${gate}: there is no ${table === 'gate' ? 'gate' : 'primary event'} in row ${index} (ObjectIndex is the row position, 0-based)`);
                 continue;
             }
             if (!inputs.has(gate)) inputs.set(gate, []);
@@ -950,37 +963,53 @@
         const all = [...inputs.values()].flat();
         const usedGates = new Set(all.filter(x => x[1] === 'gate').map(x => x[2]));
         const usedEvents = new Set(all.filter(x => x[1] === 'event').map(x => x[2]));
+        const labelOf = (id, own, checks) => {                    // its own text, then every CHECK remark (SFM-504)
+            if (checks.length) checked.add(id);
+            const t = [own, ...checks.map(c => RWB_CHECK + c)].filter(Boolean).join('; ');
+            return t ? ` label="${esc(t)}"` : '';
+        };
         const eventXmlOf = (i, pad) => {
-            const e = events[i], kind = text(e, 'EventType') || 'Basic';
-            if (kind === 'House' || kind === 'Conditional') errors.push(`${eventIds[i]}: a ${kind.toLowerCase()} event changes the logic -- the Manual FTA has no such event.`);
+            const e = events[i], kind = text(e, 'EventType') || 'Basic', checks = [];
+            if (kind === 'House') { specialEvents.House.add(eventIds[i]); checks.push('house event in RWB -- its TRUE / FALSE switching is not modelled'); }
+            else if (kind === 'Conditional') { specialEvents.Conditional.add(eventIds[i]); checks.push('conditional event in RWB -- imported as a basic event'); }
             else if (kind !== 'Basic' && kind !== 'Undeveloped') { if (!otherEvents.has(kind)) otherEvents.set(kind, new Set()); otherEvents.get(kind).add(eventIds[i]); }
             let c = crit(text(e, 'Notes1'));
             if (!c && text(e, 'AsilEnabled') === 'true') c = crit(text(e, 'AsilRequirement'));
-            return `${pad}<event id="${esc(eventIds[i])}" kind="basic" gate="or"${kind === 'Undeveloped' ? ' undeveloped="true"' : ''}${c ? ` criticality="${esc(c)}"` : ''}><title>${esc(oneLine(text(e, 'Description')))}</title></event>\n`;
+            return `${pad}<event id="${esc(eventIds[i])}" kind="basic" gate="or"${kind === 'Undeveloped' ? ' undeveloped="true"' : ''}${c ? ` criticality="${esc(c)}"` : ''}${labelOf(eventIds[i], '', checks)}><title>${esc(oneLine(text(e, 'Description')))}</title></event>\n`;
         };
         const gateXmlOf = (i, stack, isTop, pad) => {
-            const g = gates[i], gid = gateIds[i], kind = text(g, 'Type').toUpperCase(), ins = inputs.get(text(g, 'Id')) || [];
-            let gate = 'or', label = oneLine(text(g, 'LabelText'));
+            const g = gates[i], gid = gateIds[i], raw = text(g, 'Id'), ins = inputs.get(raw) || [];
+            let kind = text(g, 'Type').toUpperCase().trim();
+            kind = RWB_GATE_ALIASES[kind] || kind;
+            let gate = 'or', own = oneLine(text(g, 'LabelText'));
+            const checks = [];
             if (kind === 'AND') gate = 'and';
             else if (kind === 'INHIBIT') {                       // RWB evaluates it as AND of its inputs
                 gate = 'and'; inhibits.add(gid);
-                if (!crit(label)) label = label ? `INHIBIT: ${label}` : 'INHIBIT';
+                if (!crit(own)) own = own ? `INHIBIT: ${own}` : 'INHIBIT';
             }
-            else if (kind === 'NULL') { if (ins.length > 1) errors.push(`${gid}: a NULL gate with ${ins.length} inputs (it passes on exactly one).`); }
-            else if (kind === 'TRANSFER') {
-                if (!ins.length) transfers.add(gid);
-                else if (ins.length > 1) errors.push(`${gid}: a transfer gate with ${ins.length} inputs.`);
-            } else if (kind !== 'OR') errors.push(`${gid}: ${kind || 'no'} gate -- the Manual FTA has only AND / OR gates (INHIBIT is imported as AND, NULL and TRANSFER as a single-input OR).`);
+            else if (kind === 'NULL' || kind === 'TRANSFER') {
+                if (kind === 'TRANSFER' && !ins.length) transfers.add(gid);
+                else if (ins.length > 1) { several.add(gid); checks.push(`${kind} gate with ${ins.length} inputs in RWB (it passes on one) -- imported as OR`); }
+            } else if (kind !== 'OR') {
+                const name = kind || 'untyped', as = (RWB_OTHER_GATES[kind] || ['or'])[0];
+                gate = as;
+                if (!otherGates.has(name)) otherGates.set(name, new Set());
+                otherGates.get(name).add(gid);
+                checks.push(`${name} gate in RWB -- imported as ${as.toUpperCase()}`);
+            }
+            if (badInputs.get(raw)) checks.push(`${badInputs.get(raw)} input(s) in the RWB file could not be read -- left out`);
             let a = ` id="${esc(gid)}" kind="intermediate" gate="${gate}"`;
-            if (label) a += crit(label) ? ` criticality="${esc(crit(label))}"` : ` label="${esc(label)}"`;
+            if (own && crit(own)) { a += ` criticality="${esc(crit(own))}"`; own = ''; }
             if (isTop || text(g, 'Page') === 'true') a += ' newPage="true"';   // every top event a page of its own (SFM-192)
-            let s = `${pad}<event${a}><title>${esc(oneLine(text(g, 'Description')))}</title>\n`;
+            let body = '';
             for (const [, table, index] of ins) {
-                if (table === 'event') s += eventXmlOf(index, pad + '  ');
-                else if (stack.includes(index)) errors.push(`${gid}: input ${gateIds[index]} loops back to a gate above it.`);
-                else s += gateXmlOf(index, stack.concat([index]), false, pad + '  ');
+                if (table === 'event') body += eventXmlOf(index, pad + '  ');
+                else if (stack.includes(index)) { loops.add(`${gid} -> ${gateIds[index]}`); checks.push(`input ${gateIds[index]} loops back to a gate above it -- left out`); }
+                else body += gateXmlOf(index, stack.concat([index]), false, pad + '  ');
             }
-            return s + `${pad}</event>\n`;
+            a += labelOf(gid, own, checks);
+            return `${pad}<event${a}><title>${esc(oneLine(text(g, 'Description')))}</title>\n` + body + `${pad}</event>\n`;
         };
         let s = `<faultTreeExport format="${FORMAT}" version="${VERSION}" source="manual">\n  <model source="Isograph Reliability Workbench XML export"/>\n`;
         gates.forEach((g, i) => { if (!usedGates.has(i)) s += `  <tree top="${esc(gateIds[i])}">\n${gateXmlOf(i, [i], true, '    ')}  </tree>\n`; });
@@ -991,6 +1020,18 @@
         if (inhibits.size) notes.push(`${inhibits.size} INHIBIT gate(s) imported as AND gates labelled INHIBIT (RWB evaluates an INHIBIT gate as AND of its inputs): ${listed([...inhibits])}.`);
         if (transfers.size) notes.push(`${transfers.size} transfer gate(s) without inputs here, imported as gates with nothing below them (drawn as a triangle): ${listed([...transfers])}.`);
         for (const [kind, ids] of otherEvents) notes.push(`${ids.size} ${kind} event(s) imported as basic events: ${listed([...ids])}.`);
+        // SFM-504: = rwb_import.py :: check_notes()
+        if (checked.size) notes.push(`${checked.size} event(s) labelled "${RWB_CHECK.trim()}" where the import had to approximate RWB's logic -- check them (the label next to the box says why): ${listed([...checked])}.`);
+        const house = [...specialEvents.House], cond = [...specialEvents.Conditional];
+        if (house.length) notes.push(`${house.length} house event(s) imported as basic events -- in RWB a house event is set TRUE or FALSE and so switches parts of the tree on or off; the Manual FTA has no such event: ${listed(house)}.`);
+        if (cond.length) notes.push(`${cond.length} conditional event(s) imported as basic events -- below an INHIBIT gate (imported as AND) the logic is the same as in RWB, elsewhere check it: ${listed(cond)}.`);
+        for (const [kind, ids] of otherGates) {
+            const [as, why] = RWB_OTHER_GATES[kind] || ['or', 'check the logic'];
+            notes.push(`${ids.size} ${kind} gate(s) imported as ${as.toUpperCase()} gates -- the Manual FTA has only AND / OR gates; ${why}: ${listed([...ids])}.`);
+        }
+        if (several.size) notes.push(`${several.size} NULL / TRANSFER gate(s) with several inputs imported as OR gates (RWB passes on one input): ${listed([...several])}.`);
+        if (loops.size) notes.push(`${loops.size} input(s) looping back to a gate above left out: ${listed([...loops], 5)}.`);
+        if (unreadable.length) notes.push(`${unreadable.length} GateInputs row(s) could not be read and were left out: ${listed(unreadable, 5)}.`);
         const loose = eventIds.filter((id, i) => !usedEvents.has(i));
         if (loose.length) notes.push(`${loose.length} event(s) below no gate, left out: ${listed(loose)}.`);
         if (gates.concat(events).some(x => text(x, 'Description').includes('\n'))) notes.push('Line breaks in descriptions became spaces (the box wraps the title itself).');
