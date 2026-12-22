@@ -920,6 +920,37 @@
         NOT: ['or', 'the inversion is not modelled -- check the logic'],
     };
     const RWB_GATE_ALIASES = { 'PRIORITY AND': 'PAND', 'PRIORITY-AND': 'PAND', 'PRIORITYAND': 'PAND', 'K/N': 'VOTE', 'KOFN': 'VOTE' };
+    // SFM-507: RWB's BackgroundColor -> the nearest of COLORS (= rwb_import.rwb_rgb() / nearest_color() / color_of())
+    const RWB_DEFAULT_COLORS = new Set([-1, 0, -16777216]);
+    const RWB_HUE_COLORS = [[15, 'red'], [40, 'orange'], [70, 'yellow'], [170, 'green'], [250, ''], [340, 'purple'], [360, 'red']];
+    function rwbRgb(raw) {
+        const t = String(raw).trim();
+        if (!/^[+-]?\d+$/.test(t)) return null;
+        const v = Number(t);
+        if (RWB_DEFAULT_COLORS.has(v) || v < -(2 ** 31) || v >= 2 ** 31) return null;
+        const u = v >>> 0, hi = u >>> 24;
+        if (hi === 0xFF) return [(u >>> 16) & 255, (u >>> 8) & 255, u & 255];     // .NET ARGB
+        if (hi === 0) return [u & 255, (u >>> 8) & 255, (u >>> 16) & 255];          // Windows COLORREF
+        return null;
+    }
+    function nearestColor([r8, g8, b8]) {                    // colorsys.rgb_to_hsv
+        const r = r8 / 255, g = g8 / 255, b = b8 / 255, mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+        const v = mx, s = mx === 0 ? 0 : (mx - mn) / mx;
+        if (s < 0.15) return v >= 0.96 || v < 0.25 ? '' : 'grey';
+        if (v < 0.25) return '';
+        const d = mx - mn, rc = (mx - r) / d, gc = (mx - g) / d, bc = (mx - b) / d;
+        let h = r === mx ? bc - gc : g === mx ? 2 + rc - bc : 4 + gc - rc;
+        h = ((h / 6) % 1 + 1) % 1;
+        const hue = h * 360;
+        return RWB_HUE_COLORS.find(([limit]) => hue < limit)[1];
+    }
+    function rwbColorOf(raw) {                               // [name, what the notes say when there is none]
+        const rgb = raw ? rwbRgb(raw) : null;
+        if (!rgb) return ['', !raw || (/^[+-]?\d+$/.test(raw.trim()) && RWB_DEFAULT_COLORS.has(Number(raw.trim()))) ? '' : `'${raw}'`];
+        const name = nearestColor(rgb);
+        if (name || Math.min(...rgb) >= 245) return [name, ''];
+        return ['', '#' + rgb.map(c => c.toString(16).toUpperCase().padStart(2, '0')).join('')];
+    }
     function rwbToManual(root) {
         const rows = tag => [...root.children].filter(c => c.tagName === tag);
         const text = (el, name) => { const c = [...el.children].find(x => x.tagName === name); return c ? c.textContent.trim() : ''; };
@@ -931,6 +962,13 @@
         const transfers = new Set(), inhibits = new Set(), otherEvents = new Map();   // insertion-ordered, once per ID
         const specialEvents = { House: new Set(), Conditional: new Set() }, otherGates = new Map(), several = new Set();
         const loops = new Set(), unreadable = [], badInputs = new Map(), checked = new Set();
+        const colored = new Set(), uncolored = new Map();         // SFM-507
+        const paint = (id, row) => {
+            const [name, odd] = rwbColorOf(text(row, 'BackgroundColor'));
+            if (name) { colored.add(id); return ` color="${name}"`; }
+            if (odd) uncolored.set(id, odd);
+            return '';
+        };
         const skip = (gate, reason) => { unreadable.push(reason); if (gateRow.has(gate)) badInputs.set(gate, (badInputs.get(gate) || 0) + 1); };
         const listed = (ids, limit = 10) => ids.slice(0, limit).join(', ') + (ids.length > limit ? ` ... and ${ids.length - limit} more` : '');
         const cleanId = (raw, row) => {
@@ -975,7 +1013,7 @@
             else if (kind !== 'Basic' && kind !== 'Undeveloped') { if (!otherEvents.has(kind)) otherEvents.set(kind, new Set()); otherEvents.get(kind).add(eventIds[i]); }
             let c = crit(text(e, 'Notes1'));
             if (!c && text(e, 'AsilEnabled') === 'true') c = crit(text(e, 'AsilRequirement'));
-            return `${pad}<event id="${esc(eventIds[i])}" kind="basic" gate="or"${kind === 'Undeveloped' ? ' undeveloped="true"' : ''}${c ? ` criticality="${esc(c)}"` : ''}${labelOf(eventIds[i], '', checks)}><title>${esc(oneLine(text(e, 'Description')))}</title></event>\n`;
+            return `${pad}<event id="${esc(eventIds[i])}" kind="basic" gate="or"${kind === 'Undeveloped' ? ' undeveloped="true"' : ''}${c ? ` criticality="${esc(c)}"` : ''}${paint(eventIds[i], e)}${labelOf(eventIds[i], '', checks)}><title>${esc(oneLine(text(e, 'Description')))}</title></event>\n`;
         };
         const gateXmlOf = (i, stack, isTop, pad) => {
             const g = gates[i], gid = gateIds[i], raw = text(g, 'Id'), ins = inputs.get(raw) || [];
@@ -1002,6 +1040,7 @@
             let a = ` id="${esc(gid)}" kind="intermediate" gate="${gate}"`;
             if (own && crit(own)) { a += ` criticality="${esc(crit(own))}"`; own = ''; }
             if (isTop || text(g, 'Page') === 'true') a += ' newPage="true"';   // every top event a page of its own (SFM-192)
+            a += paint(gid, g);
             let body = '';
             for (const [, table, index] of ins) {
                 if (table === 'event') body += eventXmlOf(index, pad + '  ');
@@ -1032,6 +1071,8 @@
         if (several.size) notes.push(`${several.size} NULL / TRANSFER gate(s) with several inputs imported as OR gates (RWB passes on one input): ${listed([...several])}.`);
         if (loops.size) notes.push(`${loops.size} input(s) looping back to a gate above left out: ${listed([...loops], 5)}.`);
         if (unreadable.length) notes.push(`${unreadable.length} GateInputs row(s) could not be read and were left out: ${listed(unreadable, 5)}.`);
+        if (colored.size) notes.push(`${colored.size} event(s) coloured like in RWB, each with the nearest of the Manual FTA's colours (${Object.keys(COLORS).join(', ')}): ${listed([...colored])}.`);
+        if (uncolored.size) notes.push(`${uncolored.size} event(s) whose RWB colour is near none of them (e.g. blue, black) imported without a colour: ${listed([...uncolored].map(([k, v]) => `${k} ${v}`), 5)}.`);
         const loose = eventIds.filter((id, i) => !usedEvents.has(i));
         if (loose.length) notes.push(`${loose.length} event(s) below no gate, left out: ${listed(loose)}.`);
         if (gates.concat(events).some(x => text(x, 'Description').includes('\n'))) notes.push('Line breaks in descriptions became spaces (the box wraps the title itself).');
