@@ -312,7 +312,13 @@ body.dd-side-resizing iframe { pointer-events: none; }
 .dd-menu.dd-ctx { min-width: 220px; max-height: calc(100% - 8px); overflow: auto; box-sizing: border-box; }
 .dd-menu.dd-ctx hr { border: 0; border-top: 1px solid #e5e7eb; margin: 3px 0; }
 .dd-menu.dd-ctx button:focus-visible { background: #eef2f7; outline: none; }
-.dd-menu.dd-ctx button.off { color: #9ca3af; }   /* not possible here: the tip says why (SFM-509) */
+.dd-menu.dd-ctx button.off { color: #9ca3af; }
+/* format buttons side by side in the sheet menu (SFM-511) */
+.dd-menu.dd-ctx .dd-ctx-row { display: flex; gap: 2px; padding: 2px 6px; }
+.dd-menu.dd-ctx .dd-ctx-row button { flex: none; width: 26px; height: 24px; padding: 0; display: inline-flex;
+    align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 4px; font: 14px Georgia, serif; }
+.dd-menu.dd-ctx .dd-ctx-row button:hover { border-color: #d1d5db; }
+.dd-menu.dd-ctx .dd-ctx-row button.on { background: #dcefe4; border-color: #217346; }   /* not possible here: the tip says why (SFM-509) */
 .dd-ctx-hint { color: #9ca3af; font-size: 11px; padding: 3px 10px 1px; border-top: 1px solid #e5e7eb; margin-top: 3px; }
 
 /* documents from the Library (SFM-259) */

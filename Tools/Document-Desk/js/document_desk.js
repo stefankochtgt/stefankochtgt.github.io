@@ -178,7 +178,7 @@ async function addFiles(list, replaceId = null, handles = []) {
     for (const [f, kind] of accepted) {
         added.push({id: desk.nextId++, fileId: await keepFile(f, handleOf(f)), name: f.name, kind, x: 0, y: 0, w: 0.5, h: 0.6,
                     zoom: 0, locked: false, onTop: false, z: desk.z++, view: f.view || null, max: null, dirty: false,
-                    libId: f.libId || null, srcId: f.srcId || null});
+                    libId: f.libId || null, libStamp: f.libStamp || null, srcId: f.srcId || null});
     }
     place(added);
     desk.windows.push(...added);
@@ -213,6 +213,7 @@ async function replaceDocument(w, file, kind, handle = null) {
     w.view = null;
     w.dirty = false;
     w.libId = file.libId || null;                 // from the Library: its notes go into the Library's file (SFM-271)
+    w.libStamp = file.libStamp || null;           // SFM-512
     w.srcId = file.srcId || null;                 // from a folder of this PC (SFM-485)
     Object.assign(rt, {notes: [], noteTool: null, activeNote: null});
     labelWindow(w);
@@ -885,7 +886,7 @@ function fillLayouts(selected = '') {
 
 // A layout keeps the windows as they were (SFM-317): place, size, lock, on top, minimized, zoom, view, Markup -- and the
 // document itself (its stored copy stays in the browser while a layout uses it), so applying it opens them again.
-const LAYOUT_KEYS = ['fileId', 'name', 'kind', 'app', 'libId', 'srcId', 'x', 'y', 'w', 'h', 'zoom', 'view', 'markup', 'notesOpen'];
+const LAYOUT_KEYS = ['fileId', 'name', 'kind', 'app', 'libId', 'libStamp', 'srcId', 'x', 'y', 'w', 'h', 'zoom', 'view', 'markup', 'notesOpen'];
 const layoutFiles = () => new Set(Object.values(desk.layouts).flat().map(e => e && e.fileId).filter(Boolean));
 
 function saveLayout() {
@@ -1447,6 +1448,8 @@ function sheetKey(w, rt, e) {
     if (rt.editor || !rt.sel) return;
     const ctrl = e.ctrlKey || e.metaKey;
     if (ctrl && !e.altKey && e.key.toLowerCase() === 'z') { e.preventDefault(); undoEdit(w, rt); return; }
+    const fmtKey = {b: 'b', i: 'i', u: 'u', 5: 'strike'}[e.key.toLowerCase()];                 // Excel's keys (SFM-511)
+    if (ctrl && !e.altKey && !e.shiftKey && fmtKey) { e.preventDefault(); toggleFont(w, rt, fmtKey); return; }
     if (ctrl || e.altKey) return;             // copy / paste / save / zoom: the document's handlers
     const moves = {ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1]};
     if (moves[e.key] && e.shiftKey) { e.preventDefault(); growArea(w, rt, ...moves[e.key]); }      // SFM-509
@@ -1667,6 +1670,213 @@ function writeMerges(sh) {
     root.insertBefore(box, Array.from(root.children).find(c => AFTER_MERGES.includes(c.localName)) || null);
 }
 
+// ---- formatting cells (SFM-511, user 2026-12-22: "add basic formatting of table text left right center and bold
+// underline italic and strikethrough .. and allow add borders to excel"): bold / italic / underline / strike-through,
+// left / centre / right and borders on the selected cell or block, from the right-click menu or Excel's keys (Ctrl+B /
+// I / U / 5). A cell's format is never changed in place -- it may be shared by many cells: the cell gets the index of a
+// copy of its format with the one change (fonts / borders / cell formats only APPENDED to styles.xml, an identical one
+// reused), so no other cell changes. One step to undo (the old index); not in a CSV.
+const FORMAT_MAX = 20000;
+const BORDER_ORDER = ['start', 'end', 'left', 'right', 'top', 'bottom', 'diagonal', 'vertical', 'horizontal'];
+
+function formatProblem(rt) {
+    const book = rt.book;
+    if (book.csv) return 'A CSV file holds no formatting -- save it as .xlsx in Excel to format cells.';
+    const d = book.stylesDoc;
+    if (!d || !all(d, 'cellXfs')[0] || !all(d, 'fonts')[0] || !all(d, 'borders')[0])
+        return 'This workbook has no cell formats the desk can add to -- format it in Excel.';
+    if (!rt.sel) return 'Select the cells first.';
+    const A = formatArea(rt);
+    if ((A.r2 - A.r1 + 1) * (A.c2 - A.c1 + 1) > FORMAT_MAX) return `Select at most ${FORMAT_MAX} cells to format at once.`;
+    return '';
+}
+
+// the block, or the selected cell (a merged cell whole)
+function formatArea(rt) {
+    if (rt.area) return rt.area;
+    const {r, c} = rt.sel, m = sheetOf(rt).merges.find(x => x.r1 === r && x.c1 === c);
+    return m ? {...m} : {r1: r, c1: c, r2: r, c2: c};
+}
+
+const styleIndexAt = (sh, r, c) => { const cell = sh.cells.get(r * KEY + c); return cell ? cell.s : (sh.rowStyle[r] ?? sh.colStyle[c] ?? 0); };
+const plainXml = el => new XMLSerializer().serializeToString(el).replace(/\sxmlns(:\w+)?="[^"]*"/g, '');
+
+// el appended to parent's <tag> list unless an identical one is there; its index
+function reuseOrAdd(book, parent, tag, el) {
+    const cache = book.fmtCache || (book.fmtCache = {});
+    const list = cache[tag] || (cache[tag] = kids(parent, tag).map(plainXml));
+    const text = plainXml(el), i = list.indexOf(text);
+    if (i >= 0) return i;
+    parent.appendChild(el);
+    list.push(text);
+    parent.setAttribute('count', String(list.length));
+    book.stylesEdited = true;
+    return list.length - 1;
+}
+
+// change: {font: {b|i|u|strike: true / false}, h: 'left' | 'center' | 'right', border: {left|right|top|bottom: style | ''}}
+function formatWith(book, s, change) {
+    const doc = book.stylesDoc, xfsEl = all(doc, 'cellXfs')[0], list = kids(xfsEl, 'xf');
+    const xf = (list[s] || list[0]).cloneNode(true);
+    if (change.font) {
+        const fontsEl = all(doc, 'fonts')[0], fonts = kids(fontsEl, 'font');
+        const f = (fonts[+(xf.getAttribute('fontId') || 0)] || fonts[0]).cloneNode(true);
+        for (const [name, on] of Object.entries(change.font)) {
+            kids(f, name).forEach(x => x.remove());
+            if (on) f.insertBefore(newEl(doc, name), f.firstChild);       // CT_Font is a choice: any order
+        }
+        xf.setAttribute('fontId', String(reuseOrAdd(book, fontsEl, 'font', f)));
+        xf.setAttribute('applyFont', '1');
+    }
+    if (change.h !== undefined) {
+        let a = kid(xf, 'alignment');
+        if (!a) { a = newEl(doc, 'alignment'); xf.insertBefore(a, xf.firstChild); }    // alignment comes first in an xf
+        if (change.h) a.setAttribute('horizontal', change.h); else a.removeAttribute('horizontal');
+        if (!a.attributes.length) a.remove();
+        xf.setAttribute('applyAlignment', '1');
+    }
+    if (change.border) {
+        const bordersEl = all(doc, 'borders')[0], borders = kids(bordersEl, 'border');
+        const b = (borders[+(xf.getAttribute('borderId') || 0)] || borders[0]).cloneNode(true);
+        for (const [name, style] of Object.entries(change.border)) {
+            const alias = {left: 'start', right: 'end'}[name];
+            let e = kid(b, name) || (alias && kid(b, alias));
+            if (!e) {
+                e = newEl(doc, name);
+                const at = BORDER_ORDER.indexOf(name);
+                b.insertBefore(e, Array.from(b.children).find(x => BORDER_ORDER.indexOf(x.localName) > at) || null);
+            }
+            while (e.firstChild) e.firstChild.remove();
+            if (style) {
+                e.setAttribute('style', style);
+                const col = newEl(doc, 'color');
+                col.setAttribute('auto', '1');
+                e.appendChild(col);
+            } else e.removeAttribute('style');
+        }
+        xf.setAttribute('borderId', String(reuseOrAdd(book, bordersEl, 'border', b)));
+        xf.setAttribute('applyBorder', '1');
+    }
+    return reuseOrAdd(book, xfsEl, 'xf', xf);
+}
+
+// the cell's format index in the sheet's XML and on the desk; u: the undo entry (whether the cell / element existed)
+function setCellStyle(sh, r, c, s, u = null) {
+    const k = r * KEY + c, cell = sh.cells.get(k);
+    if (sh.doc) {
+        const el = cellEl(sh, r, c);
+        if (s) el.setAttribute('s', String(s)); else el.removeAttribute('s');
+        if (u && !u.hadEl && !el.firstChild && !el.hasAttribute('s') && !el.hasAttribute('t')) { el.remove(); sh.cellEls.delete(k); }
+    }
+    if (cell) {
+        cell.s = s;
+        if (u && !u.hadCell && cell.v === null && !cell.f) sh.cells.delete(k);
+    } else if (!u || u.hadCell || s) {
+        sh.cells.set(k, {v: null, t: 'n', s, f: null});
+        sh.maxR = Math.max(sh.maxR, r);
+        sh.maxC = Math.max(sh.maxC, c);
+    }
+    sh.edited = true;
+    sh.stale = true;
+}
+
+// changeAt(r, c) -> the change for that cell, or null
+function formatCells(w, rt, changeAt, what) {
+    const why = formatProblem(rt);
+    if (why) { status(why, true); return; }
+    commitEdit(w, rt);
+    const book = rt.book, sh = sheetOf(rt), A = formatArea(rt), area = rt.area, end = rt.areaEnd, sel = rt.sel;
+    const group = [], memo = new Map();
+    let rich = false;
+    for (let r = A.r1; r <= A.r2; r++) for (let c = A.c1; c <= A.c2; c++) {
+        const change = changeAt(r, c, A);
+        if (!change) continue;
+        const k = r * KEY + c, s = styleIndexAt(sh, r, c), key = s + JSON.stringify(change);
+        if (!memo.has(key)) memo.set(key, formatWith(book, s, change));
+        const ns = memo.get(key);
+        if (ns === s) continue;
+        const cell = sh.cells.get(k);
+        if (cell && cell.rich && change.font) rich = true;
+        group.push({sheet: rt.sheet, r, c, style: s, hadCell: !!cell, hadEl: !!sh.cellEls.get(k)});
+        setCellStyle(sh, r, c, ns);
+    }
+    if (!group.length) { status(`${areaRef(A)}: already so.`); return; }
+    Object.assign(book, (({fonts, fills, borders, xfs}) => ({fonts, fills, borders, xfs}))(readStyles(book.stylesDoc, book.theme)));
+    Object.assign(group, {sheet: rt.sheet, home: sel.k, styled: true});
+    rt.undo.push(group);
+    afterEdit(w, rt, [], true);
+    rt.area = area; rt.areaEnd = end;
+    markArea(rt);
+    showCellInfo(rt);
+    status(`${areaRef(A)}: ${what}${rich ? ' -- parts of a text with their own font keep it (change those in Excel)' : ''} `
+        + '-- 💾 saves it into the file, Ctrl+Z takes it back.');
+}
+
+const FONT_NAMES = {b: 'bold', i: 'italic', u: 'underlined', strike: 'struck through'};
+const fontAt = (rt, r, c) => { const xf = rt.book.xfs[styleIndexAt(sheetOf(rt), r, c)] || {}; return rt.book.fonts[xf.font] || rt.book.fonts[0] || {}; };
+
+// on / off for the whole block, decided by the selected cell (as Excel)
+function toggleFont(w, rt, name) {
+    if (!rt.sel) return;
+    const on = !fontAt(rt, rt.sel.r, rt.sel.c)[name];
+    formatCells(w, rt, () => ({font: {[name]: on}}), `${on ? '' : 'not '}${FONT_NAMES[name]}`);
+}
+
+function alignCells(w, rt, h) {
+    formatCells(w, rt, () => ({h}), {left: 'left-aligned', center: 'centred', right: 'right-aligned'}[h]);
+}
+
+const BORDERS = {
+    all: ['All borders', () => ({left: 'thin', right: 'thin', top: 'thin', bottom: 'thin'})],
+    outside: ['Outside borders', (r, c, A) => edgesOf(r, c, A, 'thin')],
+    thick: ['Thick outside border', (r, c, A) => edgesOf(r, c, A, 'medium')],
+    none: ['No borders', () => ({left: '', right: '', top: '', bottom: ''})],
+    top: ['Top border', (r, c, A) => r === A.r1 ? {top: 'thin'} : null],
+    bottom: ['Bottom border', (r, c, A) => r === A.r2 ? {bottom: 'thin'} : null],
+    left: ['Left border', (r, c, A) => c === A.c1 ? {left: 'thin'} : null],
+    right: ['Right border', (r, c, A) => c === A.c2 ? {right: 'thin'} : null],
+};
+function edgesOf(r, c, A, style) {
+    const b = {};
+    if (r === A.r1) b.top = style;
+    if (r === A.r2) b.bottom = style;
+    if (c === A.c1) b.left = style;
+    if (c === A.c2) b.right = style;
+    return Object.keys(b).length ? b : null;
+}
+function borderCells(w, rt, kind) {
+    const [label, at] = BORDERS[kind];
+    formatCells(w, rt, (r, c, A) => { const b = at(r, c, A); return b ? {border: b} : null; }, label.toLowerCase());
+}
+
+// The two rows of the sheet menu's format buttons (icons: 14 x 12 SVG lines)
+const svgIcon = d => `<svg viewBox="0 0 14 12" width="14" height="12" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`;
+const FORMAT_ICONS = {
+    left: svgIcon('M1 2h12M1 6h7M1 10h10'), center: svgIcon('M1 2h12M3.5 6h7M2 10h10'), right: svgIcon('M1 2h12M6 6h7M3 10h10'),
+    all: svgIcon('M1 1h12v10H1zM7 1v10M1 6h12'), outside: svgIcon('M1 1h12v10H1z'),
+    thick: '<svg viewBox="0 0 14 12" width="14" height="12" aria-hidden="true"><path d="M1.5 1.5h11v9h-11z" fill="none" stroke="currentColor" stroke-width="2.6"/></svg>',
+    none: '<svg viewBox="0 0 14 12" width="14" height="12" aria-hidden="true"><path d="M1 1h12v10H1zM7 1v10M1 6h12" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="1.5 1.5"/></svg>',
+    top: svgIcon('M1 1h12') + '', bottom: svgIcon('M1 11h12'), left: svgIcon('M1 1v10'), right: svgIcon('M13 1v10'),
+};
+for (const k of ['top', 'bottom', 'left', 'right'])
+    FORMAT_ICONS[k] = FORMAT_ICONS[k].replace('</svg>', '<path d="M1 1h12v10H1z" fill="none" stroke="currentColor" stroke-width=".6" stroke-dasharray="1 1.5"/></svg>');
+
+function formatRows(w, rt) {
+    const why = formatProblem(rt), f = rt.sel ? fontAt(rt, rt.sel.r, rt.sel.c) : {};
+    const xf = rt.sel ? rt.book.xfs[styleIndexAt(sheetOf(rt), rt.sel.r, rt.sel.c)] || {} : {};
+    const btn = (key, html, run, tip, on = false) => ({key, html, run, why, tip, on});
+    return [
+        {row: [btn('bold', '<b>B</b>', () => toggleFont(w, rt, 'b'), 'Bold (Ctrl+B)', f.b),
+               btn('italic', '<i>I</i>', () => toggleFont(w, rt, 'i'), 'Italic (Ctrl+I)', f.i),
+               btn('underline', '<u>U</u>', () => toggleFont(w, rt, 'u'), 'Underline (Ctrl+U)', f.u),
+               btn('strike', '<s>S</s>', () => toggleFont(w, rt, 'strike'), 'Strike-through (Ctrl+5)', f.strike),
+               btn('left', FORMAT_ICONS.left, () => alignCells(w, rt, 'left'), 'Align left', xf.h === 'left'),
+               btn('center', FORMAT_ICONS.center, () => alignCells(w, rt, 'center'), 'Centre', xf.h === 'center'),
+               btn('right', FORMAT_ICONS.right, () => alignCells(w, rt, 'right'), 'Align right', xf.h === 'right')]},
+        {row: Object.entries(BORDERS).map(([k, [label]]) => btn('b-' + k, FORMAT_ICONS[k], () => borderCells(w, rt, k), label))},
+    ];
+}
+
 // Text typed into a cell -> {v, t, f}: a formula (=…), TRUE / FALSE, a number (the browser's separators, %), a date
 // in a date-formatted cell, else text. null = empty.
 function parseInput(text, st) {
@@ -1741,11 +1951,12 @@ function undoEdit(w, rt) {
     if (sheet !== rt.sheet) { w.view = {sheet, top: 0, left: 0}; rt.sel = rt.area = null; sheetViewer.show(w, rt); }
     const sh = sheetOf(rt);
     for (const u of [...group].reverse()) {
+        if ('style' in u) { setCellStyle(sh, u.r, u.c, u.style, u); continue; }       // SFM-511
         const c = u.cell;
         setCell(rt.book, sh, u.r, u.c, c && (c.v !== null || c.f) ? {v: c.v, t: c.t, f: c.f} : null);
     }
     if (group.merges) { sh.merges = group.merges; writeMerges(sh); }
-    afterEdit(w, rt, group.map(u => u.r), !!group.merges);
+    afterEdit(w, rt, group.map(u => u.r), !!group.merges || !!group.styled);
     selectCell(w, rt, group.home ?? group[0].r * KEY + group[0].c, true);
 }
 
@@ -1773,11 +1984,11 @@ function newEl(doc, name) {
     return doc.createElementNS(root.namespaceURI, root.prefix ? `${root.prefix}:${name}` : name);
 }
 
-function writeCellXml(sh, r, c, val) {
+// The <c> element of a cell, made (in its row, in column order) when the sheet has none yet
+function cellEl(sh, r, c) {
     const doc = sh.doc, k = r * KEY + c;
     let el = sh.cellEls.get(k);
     if (!el) {
-        if (!val) return;
         let row = sh.rowEls.get(r);
         if (!row) {
             row = newEl(doc, 'row');
@@ -1792,6 +2003,13 @@ function writeCellXml(sh, r, c, val) {
         row.insertBefore(el, kids(row, 'c').find(x => x.ddCol > c) || null);
         sh.cellEls.set(k, el);
     }
+    return el;
+}
+
+function writeCellXml(sh, r, c, val) {
+    const doc = sh.doc, k = r * KEY + c;
+    if (!sh.cellEls.get(k) && !val) return;
+    const el = cellEl(sh, r, c);
     while (el.firstChild) el.firstChild.remove();
     el.removeAttribute('t');
     if (!val) {
@@ -1866,6 +2084,42 @@ async function revealInExplorer(w) {
     } catch (e) { status(e.message, true); }
 }
 
+// SFM-512 (user 2026-12-22: "why i cannot direct over write the file by safe button?" -> "Overwrite, no backup"): a
+// workbook from the Library is written into the Library's file by the app (no backup). The stamp from opening it
+// (size + time, X-File-Stamp) goes along: a file changed meanwhile (saved in Excel) is overwritten only after asking.
+async function saveIntoLibrary(w, rec, force = false) {
+    if (handedOver) return;
+    const fd = new FormData();
+    fd.append('file', rec.blob, w.name);
+    fd.append('stamp', w.libStamp || '');
+    if (force) fd.append('force', '1');
+    let res, data;
+    try {
+        res = await fetch(`/document-desk/api/library-save/${encodeURIComponent(w.libId)}`,
+                          {method: 'POST', body: fd, headers: {'X-Safety-Model': 'desk-save'}});
+        data = await res.json().catch(() => ({}));
+    } catch (e) {
+        status(`Not saved into the file: ${e.message}. The changes stay on the desk.`, true);
+        return;
+    }
+    if (res.status === 409 && data.changed) {
+        if (!confirm(`${data.error}\n\nOverwrite it with the desk's version? What was changed there would be lost.`)) {
+            status(`Not saved -- ${w.name} in ${SRC} stays as it is; the changes stay on the desk.`, true);
+            return;
+        }
+        return saveIntoLibrary(w, rec, true);
+    }
+    if (!res.ok) {
+        status(`Not saved into the file: ${data.error || data.detail || res.status + ' ' + res.statusText}. The changes stay on the desk.`, true);
+        return;
+    }
+    w.libStamp = data.stamp;
+    w.dirty = false;
+    paint(w);
+    saveSoon();
+    status(`Saved into ${data.name || w.name} (${w.libId}).`);
+}
+
 async function saveFile(w) {
     const rt = live.get(w.id);
     if (!EDITABLE[w.kind] || !rt) return;
@@ -1880,6 +2134,11 @@ async function saveFile(w) {
         clearTimeout(rt.storeTimer);
         rec = files.get(w.fileId);
         if (!rec) return;
+        if (w.libId) {                            // SFM-512: into the Library's file, no dialog
+            rec = await keepEdits(w, rt);
+            if (rec) await saveIntoLibrary(w, rec);
+            return;
+        }
     }
     // SFM-510: the browser shows its save dialog and asks for write permission only shortly after the click (a few
     // seconds) -- so both come FIRST and the workbook is built after them. Building a big workbook first made the
@@ -2626,6 +2885,7 @@ async function exportBook(book, name) {
         put(sh.path, sh.doc);
         for (const tb of sh.tables) if (tb.edited) put(tb.path, tb.doc);
     }
+    if (book.stylesEdited) put(book.stylesPath, book.stylesDoc);       // SFM-511: only new entries were appended
     if (changed.size) {
         const wb = book.wbDoc;
         let calc = all(wb, 'calcPr')[0];
@@ -2764,8 +3024,9 @@ async function readXlsx(buffer) {
     const rels = await relsOf(wbPath);
     const part = (type, fallback) => rels.find(r => r.type.endsWith('/' + type))?.target || fallback;
     const theme = readTheme(await parse(part('theme', 'xl/theme/theme1.xml')));
-    const book = {...readStyles(await parse(part('styles', 'xl/styles.xml')), theme), sheets: [], css: [],
-                  read, parse, wbPath, wbDoc: wb, rels, theme};
+    const stylesPath = part('styles', 'xl/styles.xml'), stylesDoc = await parse(stylesPath);   // SFM-511: formatting adds to it
+    const book = {...readStyles(stylesDoc, theme), sheets: [], css: [],
+                  read, parse, wbPath, wbDoc: wb, rels, theme, stylesPath, stylesDoc};
     const color = el => colorOf(el, theme);
     const pr = all(wb, 'workbookPr')[0];
     book.date1904 = /^(1|true)$/.test(pr?.getAttribute('date1904') || '');
@@ -4279,10 +4540,14 @@ function ctxMenu(w, rt, e, items, before = null) {
     if (!items.length) return;
     const menu = document.createElement('div');
     menu.className = 'dd-menu dd-ctx';
-    menu.innerHTML = items.map(it => it === '-' ? '<hr>'
+    // a row (SFM-511): {row: [{key, html (the app's own icons), run, why, tip, on}]} -- small buttons side by side
+    const rowHtml = row => '<div class="dd-ctx-row">' + row.map(b => `<button type="button" data-ctx="${b.key}" class="${[b.why && 'off', b.on && 'on'].filter(Boolean).join(' ')}"`
+        + ` title="${esc(b.why || b.tip)}" aria-label="${esc(b.tip)}">${b.html}</button>`).join('') + '</div>';
+    menu.innerHTML = items.map(it => it === '-' ? '<hr>' : it.row ? rowHtml(it.row)
         : `<button type="button" data-ctx="${it[0]}"${it[3] ? ` class="off" title="${esc(it[3])}"` : ''}>${esc(it[1])}</button>`).join('')
         + '<div class="dd-ctx-hint">Shift + right-click: the browser\'s menu</div>';
-    const run = new Map(items.filter(it => it !== '-').map(it => [it[0], it[3] ? () => status(it[3], true) : it[2]]));
+    const flat = items.filter(it => it !== '-').flatMap(it => it.row ? it.row.map(b => [b.key, b.tip, b.run, b.why]) : [it]);
+    const run = new Map(flat.map(it => [it[0], it[3] ? () => status(it[3], true) : it[2]]));
     menu.addEventListener('pointerdown', ev => ev.stopPropagation());   // the page's own handlers stay out
     menu.addEventListener('mousedown', ev => ev.preventDefault());       // a click on an entry keeps the selected text
     menu.addEventListener('click', ev => {
@@ -4324,6 +4589,7 @@ function sheetMenuItems(w, rt) {
     if (offered(rt, 'reword')) items.push(['reword', 'AI… Reword the text with AI…', () => rewordCell(w), rewordProblem(rt)]);
     if (rt.area) items.push(['clear', `Clear ${areaRef(rt.area)}`, () => clearArea(w, rt)]);
     sep();
+    if (!rt.book.csv) { items.push(...formatRows(w, rt)); sep(); }             // SFM-511
     if (!rt.book.csv) {
         items.push(['merge', rt.area ? `Merge ${areaRef(rt.area)}` : 'Merge cells', () => mergeArea(w, rt), mergeProblem(rt)]);
         const merged = mergedHere(rt);
@@ -4966,6 +5232,7 @@ async function libFile(d) {
     const blob = await r.blob();
     const file = new File([blob], d.name, {type: blob.type});
     file.libId = d.id;                                // notes on it are written into the Library's file (SFM-271)
+    file.libStamp = r.headers.get('X-File-Stamp') || '';    // what 💾 sends back: the file is still this one (SFM-512)
     return file;
 }
 
