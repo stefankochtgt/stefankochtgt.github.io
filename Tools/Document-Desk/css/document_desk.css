@@ -261,7 +261,7 @@ body.dd-side-resizing iframe { pointer-events: none; }
 .dd-sheet td.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dd-sheet td.wrap > div { overflow: hidden; }
 .dd-sheet td.ov { overflow: visible; }
-.dd-sheet td.ov > span { display: block; overflow: hidden; position: relative; }
+.dd-sheet td.ov > span { display: block; overflow: hidden; position: relative; pointer-events: none; }   /* a click on text running over B5 is B5's (SFM-509) */
 .dd-sheet th { position: sticky; z-index: 2; box-sizing: border-box; padding: 0 3px; height: 20px; background: #f3f3f3;
     color: #555; border: 1px solid #d0d0d0; font: 12px "Segoe UI", Arial, sans-serif; text-transform: none;
     letter-spacing: 0; text-align: center; vertical-align: middle; }
@@ -292,6 +292,8 @@ body.dd-side-resizing iframe { pointer-events: none; }
 .dd-sheet td { cursor: cell; }
 .dd-sheet { user-select: none; }
 .dd-sheet td.sel { outline: 2px solid #217346; outline-offset: -2px; }
+/* a block of cells (SFM-509): tinted over the cell's own fill */
+.dd-sheet td.inarea { box-shadow: inset 0 0 0 9999px rgba(33, 115, 70, .14); }
 .dd-sheet td.editing { padding: 0; overflow: visible; position: relative; z-index: 3; }
 .dd-edit { display: block; box-sizing: border-box; width: 100%; min-width: 140px; margin: 0; padding: 0 2px; border: 0;
     outline: 2px solid #217346; background: #fff; color: inherit; font: inherit; line-height: inherit; }
@@ -310,6 +312,7 @@ body.dd-side-resizing iframe { pointer-events: none; }
 .dd-menu.dd-ctx { min-width: 220px; max-height: calc(100% - 8px); overflow: auto; box-sizing: border-box; }
 .dd-menu.dd-ctx hr { border: 0; border-top: 1px solid #e5e7eb; margin: 3px 0; }
 .dd-menu.dd-ctx button:focus-visible { background: #eef2f7; outline: none; }
+.dd-menu.dd-ctx button.off { color: #9ca3af; }   /* not possible here: the tip says why (SFM-509) */
 .dd-ctx-hint { color: #9ca3af; font-size: 11px; padding: 3px 10px 1px; border-top: 1px solid #e5e7eb; margin-top: 3px; }
 
 /* documents from the Library (SFM-259) */

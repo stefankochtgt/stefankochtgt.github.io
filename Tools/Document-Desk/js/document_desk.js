@@ -1316,7 +1316,7 @@ const sheetViewer = {
         if (!rt.book.sheets.length) throw new Error('the workbook has no visible sheet');
         if (!w.zoom) w.zoom = 1;
         rt.undo = [];
-        rt.sel = null;
+        rt.sel = rt.area = rt.areaEnd = null;
         rt.tabs.hidden = rt.book.sheets.length < 2;
         rt.tabs.innerHTML = rt.book.sheets.map((s, i) => `<button type="button" data-sheet="${i}">${esc(s.name)}</button>`).join('');
         rt.tabs.onclick = e => {
@@ -1324,7 +1324,7 @@ const sheetViewer = {
             if (!b) return;
             commitEdit(w, rt);
             w.view = {sheet: +b.dataset.sheet, top: 0, left: 0};
-            rt.sel = null;
+            rt.sel = rt.area = rt.areaEnd = null;
             this.show(w, rt);
             saveSoon();
         };
@@ -1332,13 +1332,22 @@ const sheetViewer = {
             const td = e.target.closest('td[data-k]');
             if (!td || e.target.closest('.dd-edit')) return;
             commitEdit(w, rt);
-            selectCell(w, rt, +td.dataset.k);
+            const k = +td.dataset.k;
+            if (e.button === 2 && inArea(rt, k)) return;                 // right-click on the block: the menu is for it
+            if (e.shiftKey && rt.sel) { setArea(w, rt, k); return; }      // SFM-509: a block from the selected cell
+            selectCell(w, rt, k);
+            rt.dragArea = e.button === 0;                                 // dragging over cells makes a block
+        };
+        rt.body.onpointerover = e => {
+            if (!rt.dragArea) return;
+            if (!(e.buttons & 1)) { rt.dragArea = false; return; }
+            const td = e.target.closest('td[data-k]');
+            if (td && rt.sel && (+td.dataset.k !== rt.sel.k || rt.area)) setArea(w, rt, +td.dataset.k);
         };
         rt.body.ondblclick = e => { if (e.target.closest('td[data-k]') && !rt.editor) startEdit(w, rt); };
         rt.body.onkeydown = e => sheetKey(w, rt, e);
         rt.onCopy = e => {
-            const td = rt.sel && cellTd(rt, rt.sel.k);
-            e.clipboardData.setData('text/plain', td ? td.innerText : '');
+            e.clipboardData.setData('text/plain', copiedText(rt));
             e.preventDefault();
         };
         rt.onPaste = e => {           // a block copied from Excel: rows by line, cells by tab
@@ -1377,8 +1386,8 @@ const sheetViewer = {
     },
     close(rt) {
         clearTimeout(rt.storeTimer);
-        rt.book = rt.editor = rt.sel = rt.onCopy = rt.onPaste = null;
-        rt.tabs.onclick = rt.body.onpointerdown = rt.body.ondblclick = rt.body.onkeydown = null;
+        rt.book = rt.editor = rt.sel = rt.area = rt.areaEnd = rt.onCopy = rt.onPaste = null;
+        rt.tabs.onclick = rt.body.onpointerdown = rt.body.onpointerover = rt.body.ondblclick = rt.body.onkeydown = null;
     },
 };
 
@@ -1391,6 +1400,8 @@ const sheetOf = rt => rt.book.sheets[rt.sheet];
 // focus false: the search box keeps the keyboard (Enter = next match)
 function selectCell(w, rt, k, scroll = false, focus = true) {
     rt.body.querySelectorAll('td.sel').forEach(td => td.classList.remove('sel'));
+    rt.area = rt.areaEnd = null;
+    markArea(rt);
     showRow(w, rt, Math.floor(k / KEY));
     const td = cellTd(rt, k);
     if (!td) return;
@@ -1405,6 +1416,7 @@ function selectCell(w, rt, k, scroll = false, focus = true) {
 function showCellInfo(rt) {
     const sh = sheetOf(rt);
     if (!rt.sel) { rt.info.textContent = sh.note; return; }
+    if (rt.area) { const A = rt.area; rt.info.textContent = `${areaRef(A)} (${A.r2 - A.r1 + 1} × ${A.c2 - A.c1 + 1})`; return; }
     const cell = sh.cells.get(rt.sel.k), text = editText(cell, cell && cellStyle(rt.book, cell.s));
     rt.info.textContent = `${colName(rt.sel.c)}${rt.sel.r}${text ? ': ' + (text.length > 40 ? text.slice(0, 40) + '…' : text) : ''}`;
 }
@@ -1437,7 +1449,9 @@ function sheetKey(w, rt, e) {
     if (ctrl && !e.altKey && e.key.toLowerCase() === 'z') { e.preventDefault(); undoEdit(w, rt); return; }
     if (ctrl || e.altKey) return;             // copy / paste / save / zoom: the document's handlers
     const moves = {ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1]};
-    if (moves[e.key]) { e.preventDefault(); moveSel(w, rt, ...moves[e.key]); }
+    if (moves[e.key] && e.shiftKey) { e.preventDefault(); growArea(w, rt, ...moves[e.key]); }      // SFM-509
+    else if (moves[e.key]) { e.preventDefault(); moveSel(w, rt, ...moves[e.key]); }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && rt.area) { e.preventDefault(); clearArea(w, rt); }
     else if (e.key === 'Enter') { e.preventDefault(); moveSel(w, rt, e.shiftKey ? -1 : 1, 0); }
     else if (e.key === 'Tab') { e.preventDefault(); moveSel(w, rt, 0, e.shiftKey ? -1 : 1); }
     else if (e.key === 'F2') { e.preventDefault(); startEdit(w, rt); }
@@ -1498,6 +1512,160 @@ function lockedReason(sh, k, text = null) {
 }
 
 const tableHeader = (sh, r, c) => (sh.tables || []).find(t => t.header && r === t.r1 && c >= t.c1 && c <= t.c2);
+
+// ---- a block of cells and merged cells (SFM-509, user 2026-12-22: "also there should be a merge cells
+// functionality"): drag over cells, Shift + click or Shift + arrow from the selected cell (rt.sel stays the corner it
+// started at) -> rt.area {r1, c1, r2, c2}; a merged cell it touches is taken in whole, as in Excel. Merging writes
+// <mergeCells> into the sheet's XML (nothing else of the file changes) and keeps only the upper-left value, after asking
+// when others would go; both merge and unmerge are one step to undo. Not in a CSV (no such thing) and not in an
+// Excel table (Excel refuses that too).
+const overlaps = (m, A) => m.r1 <= A.r2 && m.r2 >= A.r1 && m.c1 <= A.c2 && m.c2 >= A.c1;
+const within = (m, A) => m.r1 >= A.r1 && m.r2 <= A.r2 && m.c1 >= A.c1 && m.c2 <= A.c2;
+const areaRef = A => A.r1 === A.r2 && A.c1 === A.c2 ? colName(A.c1) + A.r1 : `${colName(A.c1)}${A.r1}:${colName(A.c2)}${A.r2}`;
+const keyRef = k => colName(k % KEY) + Math.floor(k / KEY);
+
+function areaOf(sh, a, b) {
+    const A = {r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c)};
+    for (let grow = true; grow;) {
+        grow = false;
+        for (const m of sh.merges) if (overlaps(m, A) && !within(m, A)) {
+            A.r1 = Math.min(A.r1, m.r1); A.c1 = Math.min(A.c1, m.c1); A.r2 = Math.max(A.r2, m.r2); A.c2 = Math.max(A.c2, m.c2);
+            grow = true;
+        }
+    }
+    return A;
+}
+
+// the block from the selected cell to (r, c); one cell (or exactly one merged cell) is no block
+function setArea(w, rt, k) {
+    if (!rt.sel) { selectCell(w, rt, k); return; }
+    const sh = sheetOf(rt), end = {r: Math.floor(k / KEY), c: k % KEY}, A = areaOf(sh, rt.sel, end);
+    const one = (A.r1 === A.r2 && A.c1 === A.c2) || sh.merges.some(m => m.r1 === A.r1 && m.c1 === A.c1 && m.r2 === A.r2 && m.c2 === A.c2);
+    rt.area = one ? null : A;
+    rt.areaEnd = end;
+    markArea(rt);
+    showCellInfo(rt);
+}
+
+function growArea(w, rt, dr, dc) {
+    if (!rt.sel) return;
+    const L = sheetOf(rt).layout;
+    let {r, c} = rt.areaEnd || rt.sel;
+    for (let i = 0; i < 500; i++) {           // over hidden rows / columns
+        r += dr; c += dc;
+        if (r < 1 || c < 1 || r > L.lastR || c > L.lastC) return;
+        if (L.rowH(r) && L.colW(c)) break;
+    }
+    setArea(w, rt, r * KEY + c);
+    cellTd(rt, r * KEY + c)?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+}
+
+const inArea = (rt, k) => !!rt.area && overlaps({r1: Math.floor(k / KEY), c1: k % KEY, r2: Math.floor(k / KEY), c2: k % KEY}, rt.area);
+
+function markArea(rt) {
+    rt.body.querySelectorAll('td.inarea').forEach(td => td.classList.remove('inarea'));
+    if (!rt.area) return;
+    rt.body.querySelectorAll('td[data-k]').forEach(td => { if (inArea(rt, +td.dataset.k)) td.classList.add('inarea'); });
+}
+
+// the cells of a block as Excel copies them: rows by line, cells by tab, as shown
+function copiedText(rt) {
+    if (!rt.sel) return '';
+    if (!rt.area) { const td = cellTd(rt, rt.sel.k); return td ? td.innerText : ''; }
+    const sh = sheetOf(rt), L = sh.layout, A = rt.area, lines = [];
+    for (let r = A.r1; r <= A.r2; r++) {
+        if (!L.rowH(r)) continue;
+        const row = [];
+        for (let c = A.c1; c <= A.c2; c++) {
+            if (!L.colW(c)) continue;
+            const cell = sh.cells.get(r * KEY + c);
+            row.push(cell ? cellText(cell, cellStyle(rt.book, cell.s), rt.book)[0] : '');
+        }
+        lines.push(row.join('\t'));
+    }
+    return lines.join('\r\n');
+}
+
+const filled = cell => !!cell && ((cell.v !== null && cell.v !== '') || !!cell.f);
+const areaCells = (sh, A) => [...sh.cells.keys()].filter(k => inArea({area: A}, k)).sort((a, b) => a - b);
+
+function clearArea(w, rt) {
+    const sh = sheetOf(rt), list = areaCells(sh, rt.area).filter(k => filled(sh.cells.get(k)));
+    const area = rt.area, end = rt.areaEnd;
+    if (list.length) writeCells(w, rt, list.map(k => [Math.floor(k / KEY), k % KEY, '']));
+    rt.area = area; rt.areaEnd = end;
+    markArea(rt);
+}
+
+function mergeProblem(rt) {
+    if (rt.book.csv) return 'A CSV file has no merged cells -- save it as .xlsx in Excel to merge cells.';
+    if (!rt.area) return 'Select the cells to merge first: drag over them, or Shift + click.';
+    const sh = sheetOf(rt), A = rt.area;
+    if ((sh.tables || []).some(t => overlaps(t, A))) return 'Cells of an Excel table can\'t be merged -- Excel refuses that too.';
+    for (const k of areaCells(sh, A)) { const why = lockedReason(sh, k); if (why) return `${keyRef(k)}: ${why}`; }
+    return '';
+}
+
+// the merged cells in the block (or at the selected cell)
+function mergedHere(rt) {
+    if (!rt.sel || rt.book.csv) return [];
+    const A = rt.area || {r1: rt.sel.r, c1: rt.sel.c, r2: rt.sel.r, c2: rt.sel.c};
+    return sheetOf(rt).merges.filter(m => overlaps(m, A));
+}
+
+function mergeArea(w, rt) {
+    const why = mergeProblem(rt);
+    if (why) { status(why, true); return; }
+    const sh = sheetOf(rt), A = {...rt.area}, top = A.r1 * KEY + A.c1;
+    const lost = areaCells(sh, A).filter(k => k !== top && filled(sh.cells.get(k)));
+    if (lost.length && !confirm(`Merging keeps only the value of the upper-left cell ${keyRef(top)}. `
+        + `${lost.length === 1 ? 'The value of 1 other cell is' : `The values of ${lost.length} other cells are`} deleted: `
+        + lost.slice(0, 6).map(keyRef).join(', ') + (lost.length > 6 ? ', …' : '') + '.\n\nMerge the cells?')) return;
+    const group = lost.map(k => ({sheet: rt.sheet, r: Math.floor(k / KEY), c: k % KEY, cell: {...sh.cells.get(k)}}));
+    Object.assign(group, {sheet: rt.sheet, merges: sh.merges.map(m => ({...m})), home: top});
+    for (const u of group) setCell(rt.book, sh, u.r, u.c, null);
+    sh.merges = sh.merges.filter(m => !within(m, A)).concat([A]);
+    writeMerges(sh);
+    rt.undo.push(group);
+    afterEdit(w, rt, [], true);
+    selectCell(w, rt, top, true);
+    status(`${areaRef(A)} merged -- 💾 saves it into the file, Ctrl+Z takes it back.`);
+}
+
+function unmergeArea(w, rt) {
+    const sh = sheetOf(rt), hit = mergedHere(rt);
+    if (!hit.length) { status('There is no merged cell here.', true); return; }
+    const group = [];
+    Object.assign(group, {sheet: rt.sheet, merges: sh.merges.map(m => ({...m})), home: hit[0].r1 * KEY + hit[0].c1});
+    sh.merges = sh.merges.filter(m => !hit.includes(m));
+    writeMerges(sh);
+    rt.undo.push(group);
+    afterEdit(w, rt, [], true);
+    selectCell(w, rt, group.home, true);
+    status(`${hit.map(areaRef).join(', ')} no longer merged -- 💾 saves it into the file, Ctrl+Z takes it back.`);
+}
+
+// <mergeCells> in its place of the worksheet's elements (ECMA-376 order: after sheetData ... customSheetViews)
+const AFTER_MERGES = ['phoneticPr', 'conditionalFormatting', 'dataValidations', 'hyperlinks', 'printOptions', 'pageMargins',
+    'pageSetup', 'headerFooter', 'rowBreaks', 'colBreaks', 'customProperties', 'cellWatches', 'ignoredErrors', 'smartTags',
+    'drawing', 'legacyDrawing', 'legacyDrawingHF', 'drawingHF', 'picture', 'oleObjects', 'controls', 'webPublishItems',
+    'tableParts', 'extLst'];
+function writeMerges(sh) {
+    sh.edited = true;
+    sh.stale = true;
+    if (!sh.doc) return;
+    const doc = sh.doc, root = doc.documentElement;
+    kids(root, 'mergeCells').forEach(x => x.remove());
+    if (!sh.merges.length) return;
+    const box = newEl(doc, 'mergeCells');
+    box.setAttribute('count', String(sh.merges.length));
+    for (const m of sh.merges) {
+        const x = newEl(doc, 'mergeCell');
+        x.setAttribute('ref', `${colName(m.c1)}${m.r1}:${colName(m.c2)}${m.r2}`);
+        box.appendChild(x);
+    }
+    root.insertBefore(box, Array.from(root.children).find(c => AFTER_MERGES.includes(c.localName)) || null);
+}
 
 // Text typed into a cell -> {v, t, f}: a formula (=…), TRUE / FALSE, a number (the browser's separators, %), a date
 // in a date-formatted cell, else text. null = empty.
@@ -1564,17 +1732,21 @@ function writeCells(w, rt, list, asText = false) {
     afterEdit(w, rt, undo.map(u => u.r));
 }
 
+// A step to undo = the cells as they were; a merge / unmerge (SFM-509) also carries the sheet's merged cells as they
+// were (group.merges) and the cell to select again (group.home -- not "at": every array has at())
 function undoEdit(w, rt) {
     const group = rt.undo.pop();
     if (!group) return;
-    if (group[0].sheet !== rt.sheet) { w.view = {sheet: group[0].sheet, top: 0, left: 0}; rt.sel = null; sheetViewer.show(w, rt); }
+    const sheet = group.sheet ?? group[0].sheet;
+    if (sheet !== rt.sheet) { w.view = {sheet, top: 0, left: 0}; rt.sel = rt.area = null; sheetViewer.show(w, rt); }
     const sh = sheetOf(rt);
     for (const u of [...group].reverse()) {
         const c = u.cell;
         setCell(rt.book, sh, u.r, u.c, c && (c.v !== null || c.f) ? {v: c.v, t: c.t, f: c.f} : null);
     }
-    afterEdit(w, rt, group.map(u => u.r));
-    selectCell(w, rt, group[0].r * KEY + group[0].c, true);
+    if (group.merges) { sh.merges = group.merges; writeMerges(sh); }
+    afterEdit(w, rt, group.map(u => u.r), !!group.merges);
+    selectCell(w, rt, group.home ?? group[0].r * KEY + group[0].c, true);
 }
 
 function setCell(book, sh, r, c, val) {
@@ -1646,9 +1818,10 @@ function writeCellXml(sh, r, c, val) {
     }
 }
 
-function afterEdit(w, rt, rows) {
+// whole: everything drawn again (merged cells changed, SFM-509)
+function afterEdit(w, rt, rows, whole = false) {
     const sh = sheetOf(rt);
-    if (sh.cf.length) {                       // a conditional format may look at other cells: everything drawn again
+    if (whole || sh.cf.length) {              // a conditional format may look at other cells: everything drawn again
         const st = rt.body.scrollTop, sl = rt.body.scrollLeft;
         drawSheet(w, rt, st / w.zoom);
         rt.body.scrollTop = st;
@@ -1658,6 +1831,7 @@ function afterEdit(w, rt, rows) {
         if (tr) tr.outerHTML = rowHtml(sh, rt.book, r, r <= sh.freezeR ? sh.freezeR : rt.range.b);
     }
     if (rt.sel) cellTd(rt, rt.sel.k)?.classList.add('sel');
+    markArea(rt);
     showCellInfo(rt);
     w.dirty = true;
     paint(w);
@@ -1704,21 +1878,38 @@ async function saveFile(w) {
         if (!rt.book) return;
         commitEdit(w, rt);
         clearTimeout(rt.storeTimer);
-        rec = await keepEdits(w, rt);
+        rec = files.get(w.fileId);
         if (!rec) return;
     }
-    let handle = rec.handle;
+    // SFM-510: the browser shows its save dialog and asks for write permission only shortly after the click (a few
+    // seconds) -- so both come FIRST and the workbook is built after them. Building a big workbook first made the
+    // browser refuse the dialog ("not allowed by the user agent or the platform in the current context").
+    let handle = rec.handle, refused = false;
     if (!handle && window.showSaveFilePicker) {
         try { handle = await window.showSaveFilePicker({suggestedName: w.name}); }
-        catch (e) { if (e.name !== 'AbortError') status('Not saved: ' + e.message, true); return; }
-        rec.handle = handle;
-        w.name = handle.name;
+        catch (e) {
+            if (e.name === 'AbortError') return;
+            if (e.name !== 'NotAllowedError' && e.name !== 'SecurityError') { status('Not saved: ' + e.message, true); return; }
+            refused = true;                       // still no dialog allowed here (e.g. a frame): a download instead
+        }
+        if (handle) { rec.handle = handle; w.name = handle.name; }
     }
     try {
         if (handle) {
             const opts = {mode: 'readwrite'};
             if ((await handle.queryPermission(opts)) !== 'granted' && (await handle.requestPermission(opts)) !== 'granted')
                 throw new Error('the browser was not allowed to write the file');
+        }
+    } catch (e) {
+        status(`Not saved into the file: ${e.message}. Click 💾 again -- the changes stay on the desk.`, true);
+        return;
+    }
+    if (w.kind !== 'pdf') {                       // the edited workbook, now that the browser has said yes
+        rec = await keepEdits(w, rt);
+        if (!rec) return;
+    }
+    try {
+        if (handle) {
             const out = await handle.createWritable();
             await out.write(rec.blob);
             await out.close();
@@ -1739,7 +1930,8 @@ async function saveFile(w) {
     w.dirty = false;
     paint(w);
     saveSoon();
-    status(handle ? `Saved into ${handle.name}.` : `Downloaded ${w.name}.`);
+    status(handle ? `Saved into ${handle.name}.`
+        : `Downloaded ${w.name}${refused ? ' -- the browser allowed no save dialog here' : ''}.`);
 }
 
 // ---------------------------------------------------------------- Word (.docx, SFM-314)
@@ -2986,6 +3178,7 @@ function drawSheet(w, rt, top) {
     rt.range = {a, b};
     rt.body.innerHTML = `<div class="dd-sheetbox" style="zoom:${w.zoom}">${sheetHtml(sh, rt.book, a, b)}</div>`;
     if (rt.sel) cellTd(rt, rt.sel.k)?.classList.add('sel');
+    markArea(rt);
     markSheet(w, rt);
 }
 
@@ -3551,16 +3744,21 @@ function rewordButton(ta, about = {}) {
 // editor in document desk"): the selected cell's text through the reword dialog (plugin "ai"); Accept writes it into
 // the cell as text (never a formula / number, whatever the AI wrote) as one step to undo -- the window is then
 // changed, 💾 saves; the dialog logs it in the project. Only cells holding a text, never a formula.
+function rewordProblem(rt) {
+    if (!rt.sel) return 'Select the cell whose text the AI shall reword first.';
+    const sh = sheetOf(rt), {k} = rt.sel, cell = sh.cells.get(k);
+    return lockedReason(sh, k) || (cell && cell.f ? 'This cell holds a formula -- only a text can be reworded.' : '')
+        || (!cell || typeof cell.v !== 'string' || !cell.v.trim() || cell.num ? 'Only a cell holding a text can be reworded.' : '');
+}
+
 function rewordCell(w) {
     const rt = live.get(w.id);
     if (!AI_ON || !rt || !rt.book) return;
     if (!window.RewordDialog) { status('The AI dialog is not loaded -- reload the page.', true); return; }
     commitEdit(w, rt);
-    if (!rt.sel) { status('Select the cell whose text the AI shall reword first.', true); return; }
-    const sheet = rt.sheet, sh = sheetOf(rt), {k, r, c} = rt.sel, cell = sh.cells.get(k);
-    const why = lockedReason(sh, k) || (cell && cell.f ? 'This cell holds a formula -- only a text can be reworded.' : '')
-        || (!cell || typeof cell.v !== 'string' || !cell.v.trim() || cell.num ? 'Only a cell holding a text can be reworded.' : '');
+    const why = rewordProblem(rt);
     if (why) { status(why, true); return; }
+    const sheet = rt.sheet, sh = sheetOf(rt), {k, r, c} = rt.sel, cell = sh.cells.get(k);
     const before = cell.v, ref = colName(c) + r;
     window.RewordDialog.forCell({
         text: before, document: w.libId || w.name, sheet: sh.name, cell: ref,
@@ -4069,15 +4267,22 @@ function pdfMenuItems(w, rt, e) {
 }
 
 function pdfMenu(w, rt, e) {
-    closeMenus();
-    const items = pdfMenuItems(w, rt, e);
-    if (!items.length) return;
     const sel = window.getSelection(), range = selectedIn(rt) ? sel.getRangeAt(0).cloneRange() : null;
+    // a click on an entry: the selection as it was at the right-click
+    ctxMenu(w, rt, e, pdfMenuItems(w, rt, e), range ? () => { sel.removeAllRanges(); sel.addRange(range); } : null);
+}
+
+// The right-click menu of a window (SFM-491 PDF, SFM-509 sheet): items [key, label, run, why] or '-'; an entry with a
+// reason `why` is shown greyed (the reason as its tip) and says the reason when chosen instead of running
+function ctxMenu(w, rt, e, items, before = null) {
+    closeMenus();
+    if (!items.length) return;
     const menu = document.createElement('div');
     menu.className = 'dd-menu dd-ctx';
-    menu.innerHTML = items.map(it => it === '-' ? '<hr>' : `<button type="button" data-ctx="${it[0]}">${esc(it[1])}</button>`).join('')
+    menu.innerHTML = items.map(it => it === '-' ? '<hr>'
+        : `<button type="button" data-ctx="${it[0]}"${it[3] ? ` class="off" title="${esc(it[3])}"` : ''}>${esc(it[1])}</button>`).join('')
         + '<div class="dd-ctx-hint">Shift + right-click: the browser\'s menu</div>';
-    const run = new Map(items.filter(it => it !== '-').map(it => [it[0], it[2]]));
+    const run = new Map(items.filter(it => it !== '-').map(it => [it[0], it[3] ? () => status(it[3], true) : it[2]]));
     menu.addEventListener('pointerdown', ev => ev.stopPropagation());   // the page's own handlers stay out
     menu.addEventListener('mousedown', ev => ev.preventDefault());       // a click on an entry keeps the selected text
     menu.addEventListener('click', ev => {
@@ -4085,7 +4290,7 @@ function pdfMenu(w, rt, e) {
         if (!b) return;
         ev.stopPropagation();
         closeMenus();
-        if (range) { sel.removeAllRanges(); sel.addRange(range); }      // the selection as it was at the right-click
+        if (before) before();
         run.get(b.dataset.ctx)();
     });
     rt.el.appendChild(menu);
@@ -4104,11 +4309,49 @@ function pdfMenu(w, rt, e) {
     });
 }
 
+// ---- right-click on a cell of a sheet / CSV window (SFM-509, user 2026-12-22: "the document desk ai reword shall work
+// by right click what opens context menu"): the cell (or the block, when the click is on it) is selected first; then
+// Copy, Edit, Reword with AI, Merge / Unmerge, Undo and the title bar's document functions -- as in the PDF menu, an
+// entry only while its title-bar button is offered there (AI only with the plugin, never in the standalone).
+function sheetMenuItems(w, rt) {
+    const items = [], sep = () => { if (items.length && items[items.length - 1] !== '-') items.push('-'); };
+    const sh = sheetOf(rt), k = rt.sel.k;
+    items.push(['copy', rt.area ? `Copy ${areaRef(rt.area)}` : 'Copy', async () => {
+        try { await navigator.clipboard.writeText(copiedText(rt)); status('Copied.'); }
+        catch { status('The browser did not allow copying -- use Ctrl+C.', true); }
+    }]);
+    if (!rt.area) items.push(['edit', 'Edit the cell (F2)', () => startEdit(w, rt), lockedReason(sh, k)]);
+    if (offered(rt, 'reword')) items.push(['reword', 'AI… Reword the text with AI…', () => rewordCell(w), rewordProblem(rt)]);
+    if (rt.area) items.push(['clear', `Clear ${areaRef(rt.area)}`, () => clearArea(w, rt)]);
+    sep();
+    if (!rt.book.csv) {
+        items.push(['merge', rt.area ? `Merge ${areaRef(rt.area)}` : 'Merge cells', () => mergeArea(w, rt), mergeProblem(rt)]);
+        const merged = mergedHere(rt);
+        if (merged.length) items.push(['unmerge', `Unmerge ${merged.map(areaRef).join(', ')}`, () => unmergeArea(w, rt)]);
+    }
+    if (rt.undo.length) items.push(['undo', 'Undo (Ctrl+Z)', () => undoEdit(w, rt)]);
+    sep();
+    items.push(['in', '+ Zoom in', () => stepZoom(w, 1)], ['out', '− Zoom out', () => stepZoom(w, -1)],
+               ['fit', '↔ Fit width', () => ACTIONS.fit(w)]);
+    sep();
+    if (offered(rt, 'save')) items.push(['save', '💾 Save into the file', () => saveFile(w)]);
+    if (offered(rt, 'lib')) items.push(['lib', `${FOLDERS ? '📁' : '📚'} Show another document here…`, () => openLibrary(w)]);
+    if (offered(rt, 'reveal')) items.push(['reveal', '📂 Show in Explorer', () => revealInExplorer(w)]);
+    if (items[items.length - 1] === '-') items.pop();
+    return items;
+}
+
+function sheetMenu(w, rt, e, k) {
+    if (!rt.sel || (rt.sel.k !== k && !inArea(rt, k))) selectCell(w, rt, k);
+    ctxMenu(w, rt, e, sheetMenuItems(w, rt));
+}
+
 function wireNotes(w, rt) {
     rt.body.addEventListener('contextmenu', e => {           // SFM-491: the title bar's document functions at the mouse
-        if (w.kind !== 'pdf' || e.shiftKey || e.target.closest('.dd-editor, input, textarea, select')) return;
-        e.preventDefault();
-        pdfMenu(w, rt, e);
+        if (e.shiftKey || e.target.closest('.dd-editor, input, textarea, select')) return;
+        if (w.kind === 'pdf') { e.preventDefault(); pdfMenu(w, rt, e); return; }
+        const td = (w.kind === 'sheet' || w.kind === 'csv') && rt.book && e.target.closest('td[data-k]');
+        if (td) { e.preventDefault(); sheetMenu(w, rt, e, +td.dataset.k); }   // SFM-509
     });
     rt.body.addEventListener('mouseup', e => {
         if (w.kind !== 'pdf' || e.target.closest('.dd-editor')) return;
